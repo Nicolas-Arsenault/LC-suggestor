@@ -65,3 +65,37 @@ class DataPaths:
     @property
     def backups(self) -> Path:
         return self.data_dir / BACKUP_DIRNAME
+
+
+@dataclass(frozen=True)
+class DecisionConfig:
+    """Thresholds from decision_rules.md sections A–D (edit here to retune behavior).
+
+    A) switch focus: focus_min_attempts cold attempts on the focus pattern with
+       focus_min_unlabeled of them served in the mixed tail; graduate at
+       >= focus_graduate_rate clean AND >= 1 clean unlabeled. Fast-track if the first
+       fast_track_n attempts are all clean. Stuck if after stuck_after attempts the clean
+       rate is < stuck_rate → drop the focus difficulty by stuck_rating_drop.
+    B/C) band: need band_min_samples cold entries since the last band change; raise when
+       >= raise_min_clean of the trailing 12 are cold-clean AND <= raise_max_leaks misses are
+       execution/reading; lower when the trailing clean rate < lower_rate. Move by band_step.
+    focus_override_margin: combined focus rule — a non-roadmap pattern (>=min_attempts) must
+       beat the roadmap pick's weighted fail-rate by this much to take over (our choice, 0.20).
+    """
+
+    focus_min_attempts: int = 5
+    focus_min_unlabeled: int = 2
+    focus_graduate_rate: float = 0.70
+    fast_track_n: int = 3
+    stuck_after: int = 8
+    stuck_rate: float = 0.50
+    stuck_rating_drop: int = 50
+    band_min_samples: int = 10
+    raise_min_clean: int = 8
+    raise_max_leaks: int = 1
+    lower_rate: float = 0.35
+    band_step: int = 100
+    focus_override_margin: float = 0.20
+
+
+DECISIONS = DecisionConfig()

@@ -9,6 +9,8 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/config.py` | `DataPaths` (all file locations rooted at one data dir, so tests use tmp dirs); tunables. |
 | `app/store.py` | Load/validate/save `lc-log.json`; atomic writes; daily backup; merge-import. |
 | `app/patterns.py` | Ratings index, `normalize_slug`, topic → pattern mapping. |
+| `app/state.py` | Coach state that can't be derived from the log (band, focus, statuses, roadmap, histories, served slots), stored in `lc-coach-log.json` → `app_state`. |
+| `app/decisions.py` | decision_rules.md A–D + the combined focus rule; pure `evaluate` and `apply`. |
 | `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
@@ -72,6 +74,39 @@ problems for spaced repetition**.
   + 10 accurate recent entries). This replaced an earlier stop-gap import of 9 entries rebuilt from `lc-coach-log.json`.
   `statsSinceTs` was set to that moment, so all 72 are history, and the decision rules show
   "collecting data: 0/N" until new solves are logged. Backups are in `data/backups/` (one per step).
+
+## `state.py`
+- **Storage:** stored in `lc-coach-log.json` under a new `app_state` key. Every other key in that file is preserved,
+  and writes are atomic.
+- **Seeding:** when `app_state` is absent, the state is seeded from the coach's assessment in that file. This is a
+  user decision (2026-12-07): start from the coach's statuses instead of resetting them.
+  - band = `meta.band`; band and focus windows start at the stats baseline
+  - statuses map to graduated/acquiring/weak/stuck/todo: `graduated-maintenance`→graduated;
+    `acquired`/`ok`/`mostly-good`/`mechanics-solid`→acquiring; `weak-*`/`recognition-gap`→weak; `to-drill`/`to-practice`→todo
+  - roadmap: the free-text `acquisition_roadmap` translated to keys in `DEFAULT_ROADMAP` (intervals → stack → greedy →
+    DP knapsack/LIS/interval/bitmask → topo sort, union-find → design, tries)
+- **Validation:** a malformed state (bad band, unknown status or field) raises `StoreError`. Nothing is guessed.
+- **`make_slot_of`:** `served` is keyed by slug. Entries are normalized to their slug before the lookup.
+
+## `decisions.py`
+`evaluate` is pure and returns every triggering number plus a one-line message. `apply` returns a new state and
+records *why* in `band_history` / `focus_history`. Thresholds live in `config.DecisionConfig`.
+- **Band (B/C/D):** uses cold entries since `band_since_ts`, of any rating, misses included. Below 10 →
+  "collecting data: X/10". On the trailing ≤12: **raise** when ≥8 are cold-clean (an absolute count) and ≤1 miss is a
+  leak (bugs→execution, state→reading). **Lower** when clean/trailing < 35%. Otherwise **hold**. A move shifts both ends
+  by 100 and restarts the window, so the next 10 samples come fresh (one change at a time).
+- **Focus (A):** counts cold entries since `focus_since_ts` whose topics map to the focus pattern, oldest first.
+  Rules are checked in this order:
+  1. **fast-track** if the first 3 are clean.
+  2. **stuck** if n ≥ 8 and the clean rate is < 50%. This sets status `stuck` and a −50 focus rating offset, once.
+  3. **collecting** until n ≥ 5 with ≥ 2 unlabeled (served in the mixed tail).
+  4. **graduate** at ≥ 70% clean with ≥ 1 clean unlabeled attempt; otherwise **hold**.
+- **Combined focus rule** (user decision): the default is the earliest non-graduated roadmap item. A rate pick (the
+  highest weighted fail-rate among patterns with ≥5 attempts; ties go to interview frequency in
+  `patterns.PATTERN_FREQUENCY`) overrides it only if the roadmap pick also has ≥5 attempts and the gap is ≥ 0.20.
+  `FocusChoice.why` says which rule won and why.
+- **Real data right now:** everything is history, so the state shows "collecting data: 0/10", focus
+  intervals/sweep is "collecting data: 0/5 cold, 0/2 unlabeled", and the suggestion is "next on roadmap".
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy
