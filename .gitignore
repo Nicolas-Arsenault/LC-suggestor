@@ -16,3 +16,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .DS_Store
+
+# Browser-automation artifacts
+.playwright-mcp/

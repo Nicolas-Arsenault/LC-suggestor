@@ -13,6 +13,9 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/decisions.py` | decision_rules.md A–D + the combined focus rule; pure `evaluate` and `apply`. |
 | `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted. |
 | `app/batch.py` | Batch generation: band → interview-class filter → 70% focus / 30% tail → due re-solves → no repeats, no labels. |
+| `app/service.py` | `Coach`: the only read-modify-write path (lock → load → validate → save → re-decide → save state). |
+| `app/main.py` | FastAPI routes (thin) + static UI; `create_app(paths)`; `LC_DATA_DIR` env. |
+| `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries). |
 | `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
@@ -155,6 +158,38 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 - **Tail:** full spectrum. Weighted by asked-topic frequency when tags are known; neutral weight when unknown.
 - **`record_served`:** merges slots without overwriting. A problem served in the tail keeps "tail" even when it
   comes back as a re-solve, so the original cold attempt keeps its unlabeled credit.
+
+## API (`app/main.py` → `app/service.py`)
+| Method | Path | Does |
+|---|---|---|
+| GET | `/api/today` | band, decision message, focus and progress, focus suggestion, due count |
+| GET | `/api/progress` | pattern statuses and rates, buckets (live and history), trailing rate, histories, recent 10, queue |
+| GET / POST | `/api/batch` | current batch / generate a new one (`?seed=` for determinism). Public items only. |
+| GET / POST | `/api/entries` | list (newest first) / add. The server sets `id`, `ts`, and defaults (`date`=today, cap 30, …); `rating`/`url` come from zerotrac when the name resolves. |
+| PUT / DELETE | `/api/entries/{id}` | edit (editable fields only) / delete. 404 for an unknown id. |
+| POST | `/api/import` | merge an updated `lc-log.json` copy (de-dupe by id, incoming wins). The baseline is kept. |
+
+- **Errors:** `StoreError` → 422 with a message; nothing is written. Unknown fields are rejected.
+- **After every add/edit/delete/import:** decisions are re-evaluated on live entries, then fired decisions are
+  applied and saved to `app_state` with their reason. The response carries the band/focus messages and, for a
+  non-clean entry, the scheduled re-solve date.
+- **Startup:** fails fast on a broken log. Makes a daily backup of `lc-log.json` and `lc-coach-log.json`.
+- **Caching:** UI responses get `Cache-Control: no-cache` (ETag revalidation), so an upgrade never runs stale JS.
+
+## UI (`static/`)
+Follows ui_prompt.md: one 640px column, system font, light/dark via `prefers-color-scheme`, and color used only for
+status. Each screen has one primary action.
+- **Today:** band and decision line, focus and progress, due count, then **Start today's batch**.
+- **Batch:** title · rating · LeetCode link. A re-solve marker is the only label. An "attempted" checkbox is kept in
+  localStorage, and a **Log** link prefills the Log form (kind `redo` for re-solves).
+- **Log:** the structured form, primary action **Save**. M7 adds the free-text box on top.
+- **Progress:** read-only.
+  - status chips
+  - weakness buckets (live, or history when there are no live entries yet)
+  - trailing rate, band history, the first 10 of the queue, recent 10
+  - a link to **Entries** (edit/delete)
+- **Safety:** all data is inserted with `textContent`, never `innerHTML`, because notes are free text.
+- **Dates:** the log form defaults to the *local* date. `toISOString()` would give the UTC date and mis-date evening solves.
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy

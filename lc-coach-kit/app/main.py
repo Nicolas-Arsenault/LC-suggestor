@@ -1,0 +1,90 @@
+"""FastAPI app: thin HTTP layer over service.Coach + the static UI.
+
+Run: ./run.sh (= `uvicorn app.main:create_app --factory`). `create_app(paths)` lets tests point at a tmp dir;
+the LC_DATA_DIR env var does the same for a running server (default: ./data).
+Errors: StoreError → 422 {"detail": message}; unknown entry id → 404.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import KIT_DIR, DataPaths
+from .service import Coach
+from .store import StoreError
+
+STATIC_DIR = KIT_DIR / "static"
+
+
+def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> FastAPI:
+    if coach is None and paths is None and os.environ.get("LC_DATA_DIR"):
+        paths = DataPaths(Path(os.environ["LC_DATA_DIR"]))
+    coach = coach or Coach(paths or DataPaths())
+    app = FastAPI(title="LC Coach", docs_url="/api/docs", redoc_url=None)
+    app.state.coach = coach
+
+    @app.middleware("http")
+    async def revalidate_ui(request, call_next):
+        """UI files must revalidate (ETag) so an upgrade never runs stale JS/CSS."""
+        response = await call_next(request)
+        if not request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    def guard(fn, *args):
+        try:
+            return fn(*args)
+        except StoreError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(404, f"no entry {exc}") from exc
+
+    @app.get("/api/today")
+    def today() -> dict:
+        return guard(coach.today_view)
+
+    @app.get("/api/progress")
+    def progress() -> dict:
+        return guard(coach.progress_view)
+
+    @app.get("/api/batch")
+    def get_batch() -> dict:
+        return guard(coach.current_batch)
+
+    @app.post("/api/batch")
+    def new_batch(seed: int | None = None) -> dict:
+        return guard(coach.make_batch, seed)
+
+    @app.get("/api/entries")
+    def entries() -> list[dict]:
+        return guard(coach.entries)
+
+    @app.post("/api/entries", status_code=201)
+    def add_entry(fields: dict[str, Any] = Body(...)) -> dict:
+        return guard(coach.add_entry, fields)
+
+    @app.put("/api/entries/{entry_id}")
+    def update_entry(entry_id: str, fields: dict[str, Any] = Body(...)) -> dict:
+        return guard(coach.update_entry, entry_id, fields)
+
+    @app.delete("/api/entries/{entry_id}")
+    def delete_entry(entry_id: str) -> dict:
+        return guard(coach.delete_entry, entry_id)
+
+    @app.post("/api/import")
+    def import_log(doc: dict[str, Any] = Body(...)) -> dict:
+        return guard(coach.import_log, doc)
+
+    @app.get("/")
+    def index() -> FileResponse:
+        return FileResponse(Path(STATIC_DIR) / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    return app
+

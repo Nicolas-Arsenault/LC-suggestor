@@ -61,6 +61,7 @@ class CoachState:
     band_history: list[dict] = field(default_factory=list)   # [{ts, band, why}]
     focus_history: list[dict] = field(default_factory=list)  # [{ts, focus, why}]
     served: dict[str, str] = field(default_factory=dict)     # slug → focus|tail|resolve
+    last_batch: dict = field(default_factory=dict)            # {date, items (public), notes}
 
     def status(self, pattern: str) -> str:
         return self.pattern_status.get(pattern, "todo")

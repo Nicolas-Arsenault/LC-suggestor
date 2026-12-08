@@ -1,0 +1,236 @@
+"""Application service: the only place that reads-modifies-writes the data files.
+
+Every mutating operation runs under one lock (single user, but the browser may fire two
+requests) and follows: load → validate → change → save (atomic) → re-evaluate decisions →
+apply + save state. HTTP concerns live in main.py; this module is plain Python so it is
+directly testable.
+
+Failure modes: StoreError (invalid input / unreadable files) and KeyError (unknown entry id)
+propagate to the API layer, which maps them to 422 / 404. Nothing is written on failure.
+"""
+
+from __future__ import annotations
+
+import random
+import secrets
+import string
+import threading
+from datetime import date, datetime
+from typing import Callable
+
+from . import batch as batch_mod
+from . import decisions, queue, stats, store
+from .config import DataPaths
+from .patterns import PATTERNS, RatingsIndex, normalize_slug
+from .state import CoachState, load_state, make_slot_of, save_state
+
+Clock = Callable[[], datetime]
+_ID_ALPHABET = string.ascii_lowercase + string.digits
+EDITABLE_FIELDS = ("date", "name", "url", "rating", "kind", "topics", "time", "cap",
+                   "wrong", "solved", "hint", "reason", "note")
+
+
+def new_id() -> str:
+    """16-char lowercase base36 id, the same shape as the seed log's ids."""
+    return "".join(secrets.choice(_ID_ALPHABET) for _ in range(16))
+
+
+class Coach:
+    def __init__(self, paths: DataPaths, clock: Clock = datetime.now,
+                 focus_picker: batch_mod.FocusPicker | None = None):
+        self.paths = paths
+        self.clock = clock
+        self.focus_picker = focus_picker
+        self.lock = threading.Lock()
+        self.index = RatingsIndex.load(paths.ratings)
+        store.load_log(paths.log)  # fail fast on a broken log before anything else
+        store.ensure_backup(paths.log, paths.backups, self.today())
+        if paths.coach_log.exists():
+            store.ensure_backup(paths.coach_log, paths.backups, self.today())
+
+    # ---------- helpers ----------
+    def today(self) -> date:
+        return self.clock().date()
+
+    def now_ms(self) -> int:
+        return int(self.clock().timestamp() * 1000)
+
+    def _log(self) -> dict:
+        return store.load_log(self.paths.log)
+
+    def _baseline(self, log: dict) -> int:
+        return log["settings"].get(store.STATS_SINCE_KEY, 0)
+
+    def _coach(self) -> dict:
+        return store.load_json(self.paths.coach_log) if self.paths.coach_log.exists() else {}
+
+    def _state(self, log: dict) -> CoachState:
+        if not self.paths.coach_log.exists():
+            raise store.StoreError("lc-coach-log.json is required to seed band/focus")
+        return load_state(self.paths.coach_log, self._baseline(log))
+
+    def _queue(self, log: dict) -> list[queue.QueueItem]:
+        return queue.build_queue(log["entries"], self.index, self._coach().get("resolve_queue"))
+
+    def _evaluate(self, log: dict, state: CoachState) -> decisions.Evaluation:
+        return decisions.evaluate(state, stats.live_entries(log), self.today(),
+                                  make_slot_of(state, self.index))
+
+    def _decide_and_save(self, log: dict) -> decisions.Evaluation:
+        """Re-evaluate after a change, apply fired decisions, persist state."""
+        state = self._state(log)
+        ev = self._evaluate(log, state)
+        save_state(self.paths.coach_log, decisions.apply(state, ev, self.now_ms()))
+        return ev
+
+    # ---------- read views ----------
+    def today_view(self) -> dict:
+        log = self._log()
+        state = self._state(log)
+        ev = self._evaluate(log, state)
+        due = queue.due_items(self._queue(log), self.today())
+        return {
+            "band": state.band,
+            "band_message": ev.band.message,
+            "band_action": ev.band.action,
+            "focus": state.focus,
+            "focus_label": PATTERNS.get(state.focus, state.focus),
+            "focus_message": ev.focus.message,
+            "focus_suggestion": {"pattern": ev.suggestion.chosen, "why": ev.suggestion.why},
+            "due_count": len(due),
+            "has_batch": bool(state.last_batch.get("items")),
+        }
+
+    def progress_view(self) -> dict:
+        log = self._log()
+        state = self._state(log)
+        history, live = stats.split_by_baseline(log)
+        pstats = stats.pattern_stats(live, self.today())
+        trailing = stats.trailing_clean_rate(live)
+        patterns = []
+        for key, label in PATTERNS.items():
+            if key == "other":
+                continue
+            s = pstats.get(key)
+            patterns.append({
+                "pattern": key, "label": label, "status": state.status(key),
+                "attempts": s.attempts if s else 0,
+                "fail_rate": s.weighted_fail_rate if s else None,
+                "needs_probe": s.needs_probe if s else True,
+            })
+        return {
+            "patterns": patterns,
+            "buckets_live": stats.bucket_counts(live, self.today()),
+            "buckets_history": stats.bucket_counts(history),
+            "trailing": {"clean": trailing.clean, "total": trailing.total},
+            "band": state.band,
+            "band_history": state.band_history,
+            "focus_history": state.focus_history,
+            "recent": stats.newest_first(log["entries"])[:10],
+            "queue": [{"slug": i.slug, "name": i.name, "due": i.due.isoformat(), "stage": i.stage,
+                       "misses": i.misses, "url": i.url} for i in self._queue(log)],
+            "live_count": len(live),
+            "history_count": len(history),
+        }
+
+    def entries(self) -> list[dict]:
+        return stats.newest_first(self._log()["entries"])
+
+    def current_batch(self) -> dict:
+        return self._state(self._log()).last_batch
+
+    # ---------- mutations ----------
+    def make_batch(self, seed: int | None = None) -> dict:
+        """Generate a batch, record served slots (without overwriting), persist, return public view."""
+        with self.lock:
+            log = self._log()
+            state = self._state(log)
+            due = queue.due_items(self._queue(log), self.today())
+            rng = random.Random(seed if seed is not None else self.now_ms())
+            out = batch_mod.generate_batch(state, log["entries"], self.index, due, rng,
+                                           tags=self._tags(), coach=self._coach(),
+                                           focus_picker=self.focus_picker)
+            batch_mod.record_served(state, out)
+            state.last_batch = {"date": self.today().isoformat(),
+                                "items": [i.public() for i in out.items],
+                                "notes": out.notes, "reminder": out.reminder}
+            save_state(self.paths.coach_log, state)
+            return state.last_batch
+
+    def _tags(self) -> dict:
+        path = self.paths.data_dir / "tags_cache.json"
+        return store.load_json(path) if path.exists() else {}
+
+    def _complete(self, fields: dict, base: dict | None = None) -> dict:
+        """Merge editable fields onto `base` (or defaults); fill rating/url from the index."""
+        entry = dict(base) if base else {
+            "id": new_id(), "ts": self.now_ms(), "date": self.today().isoformat(), "name": "",
+            "url": "", "rating": None, "kind": "core", "topics": [], "time": None, "cap": 30,
+            "wrong": 0, "solved": False, "hint": False, "reason": "", "note": ""}
+        unknown = set(fields) - set(EDITABLE_FIELDS)
+        if unknown:
+            raise store.StoreError(f"unknown fields {sorted(unknown)}")
+        entry.update(fields)
+        if not str(entry["name"]).strip():
+            raise store.StoreError("name is required")
+        slug, matched = normalize_slug(entry["name"], entry["url"], self.index)
+        if matched and entry["rating"] is None:
+            entry["rating"] = self.index.rating(slug)
+        if matched and not entry["url"]:
+            entry["url"] = f"https://leetcode.com/problems/{slug}/"
+        try:
+            date.fromisoformat(entry["date"])
+        except (TypeError, ValueError) as exc:
+            raise store.StoreError(f"date must be YYYY-MM-DD, got {entry['date']!r}") from exc
+        store.validate_entry(entry)
+        return entry
+
+    def _result(self, log: dict, entry: dict | None, ev: decisions.Evaluation) -> dict:
+        out = {"entry": entry, "band_message": ev.band.message, "focus_message": ev.focus.message,
+               "band_action": ev.band.action, "focus_action": ev.focus.action, "scheduled": None}
+        if entry is not None:
+            slug = normalize_slug(entry["name"], entry["url"], self.index)[0]
+            item = next((i for i in self._queue(log) if i.slug == slug), None)
+            if item:
+                out["scheduled"] = item.due.isoformat()
+        return out
+
+    def add_entry(self, fields: dict) -> dict:
+        with self.lock:
+            log = self._log()
+            entry = self._complete(fields)
+            log["entries"].append(entry)
+            store.save_log(self.paths.log, log)
+            return self._result(log, entry, self._decide_and_save(log))
+
+    def update_entry(self, entry_id: str, fields: dict) -> dict:
+        with self.lock:
+            log = self._log()
+            idx = next((i for i, e in enumerate(log["entries"]) if e["id"] == entry_id), None)
+            if idx is None:
+                raise KeyError(entry_id)
+            entry = self._complete(fields, base=log["entries"][idx])
+            log["entries"][idx] = entry
+            store.save_log(self.paths.log, log)
+            return self._result(log, entry, self._decide_and_save(log))
+
+    def delete_entry(self, entry_id: str) -> dict:
+        with self.lock:
+            log = self._log()
+            kept = [e for e in log["entries"] if e["id"] != entry_id]
+            if len(kept) == len(log["entries"]):
+                raise KeyError(entry_id)
+            log["entries"] = kept
+            store.save_log(self.paths.log, log)
+            return self._result(log, None, self._decide_and_save(log))
+
+    def import_log(self, incoming: dict) -> dict:
+        """Merge an updated lc-log.json copy (de-dupe by id; incoming wins). Keeps our baseline
+        unless the incoming file sets its own."""
+        with self.lock:
+            log = self._log()
+            merged, report = store.merge_import(log, incoming)
+            store.save_log(self.paths.log, merged)
+            self._decide_and_save(merged)
+            return report
+
