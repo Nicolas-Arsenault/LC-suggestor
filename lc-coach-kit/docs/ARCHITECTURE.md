@@ -16,6 +16,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/service.py` | `Coach`: the only read-modify-write path (lock → load → validate → save → re-decide → save state). |
 | `app/main.py` | FastAPI routes (thin) + static UI; `create_app(paths)`; `LC_DATA_DIR` env. |
 | `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries). |
+| `app/llm.py` | Claude Code CLI wrapper (`claude -p … --output-format json --json-schema`), bounded digest, free-text parsing, focus picker. |
 | `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
@@ -190,6 +191,31 @@ status. Each screen has one primary action.
   - a link to **Entries** (edit/delete)
 - **Safety:** all data is inserted with `textContent`, never `innerHTML`, because notes are free text.
 - **Dates:** the log form defaults to the *local* date. `toISOString()` would give the UTC date and mis-date evening solves.
+
+## `llm.py` (Claude Code CLI, no API key)
+- **Call:** `claude -p <prompt> --output-format json --json-schema <schema> --tools "" --no-session-persistence
+  [--model $LC_CLAUDE_MODEL]`.
+  - Run from the system temp dir, so no project CLAUDE.md is loaded. No tools are enabled.
+  - The answer is read from the envelope's `structured_output`, with a fallback that parses `result`.
+  - Flags were verified against `claude --help` (v2.1.339) and one real probe call, since Context7 wasn't available.
+  - **Not `--bare`:** it disables OAuth/keychain auth, i.e. the subscription.
+- **Env:** `LC_CLAUDE_BIN` (default `claude`), `LC_CLAUDE_MODEL` (default: the CLI's default model; set a cheaper
+  model to cut cost), `LC_CLAUDE_TIMEOUT` (default 120s).
+- **Bounded context:** `build_digest` sends band/focus, graduated/weak patterns, live fail-rates, the last 15
+  attempts as one-liners and the top 5 due re-solves, hard-capped at 4,000 chars (~1.8k on the real log).
+  Tasks add only their own inputs: the user's text, or ≤40 candidate titles plus the filter rubric.
+- **Free-text logging:** `POST /api/parse-log {text, prefill}` returns a **draft** and never saves.
+  - The output is sanitized: enums coerced, ints clamped, topics capped at 3, extra keys dropped. Prefilled
+    name/kind/rating/url are kept.
+  - The UI shows the filled form, and the user confirms with **Save**.
+- **Focus picker:** batches ask the CLI to choose focus problems among untagged in-band candidates, using
+  `interview_class_filter.md` as the rubric (with a short built-in fallback when the private file is absent).
+  Slugs outside the candidate list are ignored.
+- **Degradation:** any failure (CLI missing, timeout, non-zero exit, `is_error`, bad JSON) → `LLMError` → HTTP 503.
+  - The Log screen falls back to the form and keeps the text as the note.
+  - Batches fall back to random in-band picks and say so in their notes.
+  - `GET /api/llm` reports availability.
+- **Cost note:** one call measured ~4–7s. The CLI's default model was used; `LC_CLAUDE_MODEL` overrides it.
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy

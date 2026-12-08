@@ -141,3 +141,38 @@ def test_static_ui_served(client):
     assert r.status_code == 200 and "LC Coach" in r.text
     js = client.get("/static/app.js")
     assert js.status_code == 200 and js.headers["cache-control"] == "no-cache"
+
+
+# ---------- M7: CLI-backed endpoints ----------
+
+def test_llm_status_and_parse_log_without_cli(client):
+    assert client.get("/api/llm").json() == {"available": False}
+    r = client.post("/api/parse-log", json={"text": "solved it"})
+    assert r.status_code == 503 and "not available" in r.json()["detail"]
+
+
+def test_parse_log_with_cli_does_not_save(paths):
+    from test_llm import StubCLI
+    cli = StubCLI({"name": "Problem 150", "kind": "core", "solved": False, "wrong": 1, "time": None,
+                   "hint": False, "reason": "pattern", "topics": ["Greedy"], "note": "n"})
+    c = TestClient(create_app(coach=Coach(paths, clock=lambda: NOW, cli=cli)))
+    before = paths.log.read_text()
+    r = c.post("/api/parse-log", json={"text": "missed the greedy", "prefill": {"rating": 1650}})
+    assert r.status_code == 200
+    assert r.json()["draft"]["reason"] == "pattern" and r.json()["draft"]["rating"] == 1650
+    assert paths.log.read_text() == before          # parsing never writes
+
+
+def test_batch_uses_cli_focus_picker(paths):
+    from test_llm import StubCLI
+
+    class Picker(StubCLI):
+        def run_json(self, prompt, schema):
+            super().run_json(prompt, schema)
+            slugs = [line.split(" | ")[0] for line in prompt.splitlines() if " | " in line and line[0] == "p"]
+            return {"slugs": slugs[:3]}
+    cli = Picker(None)
+    c = TestClient(create_app(coach=Coach(paths, clock=lambda: NOW, cli=cli)))
+    b = c.post("/api/batch", params={"seed": 1}).json()
+    assert cli.prompts and "Intervals / sweep" in cli.prompts[0]
+    assert len([i for i in b["items"] if not i["resolve"]]) == 6
