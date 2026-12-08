@@ -206,7 +206,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     if remaining:
         remaining -= edge_first(focus_pool, f_lo, f_hi, remaining, "focus")
         notes.append(f"not enough tagged focus problems — some focus slots are untagged picks in "
-                     f"{f_lo}–{f_hi} (fetch topic tags to improve)")
+                     f"{f_lo}–{f_hi} (topic tags are still being fetched in the background)")
 
     # --- mixed tail: in the band, weighted toward asked-topic frequency and unsettled patterns ---
     def tail_weight(c: dict) -> float:

@@ -2,6 +2,7 @@
 
 Run: ./run.sh (= `uvicorn app.main:create_app --factory`). `create_app(paths)` lets tests point at a tmp dir;
 the LC_DATA_DIR env var does the same for a running server (default: ./data).
+Topic tags are fetched automatically in the background (rate-limited); LC_AUTO_TAGS=0 turns that off.
 Errors: StoreError → 422 {"detail": message}; unknown entry id → 404; LLMError (CLI missing,
 timeout, bad output) → 503 so the UI can fall back to the form.
 """
@@ -18,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import KIT_DIR, DataPaths
 from .llm import ClaudeCLI, LLMError
-from .service import Coach
+from .service import BatchInProgress, Coach
 from .store import StoreError
 
 STATIC_DIR = KIT_DIR / "static"
@@ -27,7 +28,10 @@ STATIC_DIR = KIT_DIR / "static"
 def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> FastAPI:
     if coach is None and paths is None and os.environ.get("LC_DATA_DIR"):
         paths = DataPaths(Path(os.environ["LC_DATA_DIR"]))
-    coach = coach or Coach(paths or DataPaths(), cli=ClaudeCLI())
+    if coach is None:
+        auto = os.environ.get("LC_AUTO_TAGS", "1") != "0"
+        coach = Coach(paths or DataPaths(), cli=ClaudeCLI(), auto_tags=auto)
+        coach.auto_fetch_tags()  # background; returns immediately
     app = FastAPI(title="LC Coach", docs_url="/api/docs", redoc_url=None)
     app.state.coach = coach
 
@@ -48,6 +52,8 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
             raise HTTPException(404, f"no entry {exc}") from exc
         except LLMError as exc:
             raise HTTPException(503, str(exc)) from exc
+        except BatchInProgress as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/today")
     def today() -> dict:
@@ -62,8 +68,8 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
         return guard(coach.current_batch)
 
     @app.post("/api/batch")
-    def new_batch(seed: int | None = None) -> dict:
-        return guard(coach.make_batch, seed)
+    def new_batch(seed: int | None = None, force: bool = False) -> dict:
+        return guard(coach.make_batch, seed, force)
 
     @app.get("/api/entries")
     def entries() -> list[dict]:
