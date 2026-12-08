@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import decisions, llm, queue, stats, store
+from . import decisions, library, llm, queue, stats, store
 from .config import DataPaths
 from .patterns import PATTERNS, RatingsIndex, normalize_slug
 from .state import CoachState, load_state, make_slot_of, save_state
@@ -112,6 +112,24 @@ class Coach:
     def parse_log(self, text: str, prefill: dict | None = None) -> dict:
         """Free text → draft entry fields for the user to confirm. Nothing is saved."""
         return llm.parse_free_text(self._require_cli(), text, prefill or {})
+
+    def debrief(self, problem: str, code: str, stuck: str) -> dict:
+        """House-style debrief: coaching_method.md (verbatim) + recognition_library.md + digest."""
+        cli = self._require_cli()
+        d = self.paths.data_dir
+        return llm.debrief(cli,
+                           llm.read_kit_doc(d, "coaching_method.md", llm.METHOD_FALLBACK),
+                           llm.read_kit_doc(d, "recognition_library.md", llm.LIBRARY_FALLBACK),
+                           self.digest(), problem, code, stuck)
+
+    def add_reframe(self, text: str) -> dict:
+        """User-confirmed append to recognition_library.md."""
+        with self.lock:
+            try:
+                line = library.append_reframe(self.paths.data_dir / "recognition_library.md", text)
+            except ValueError as exc:
+                raise store.StoreError(str(exc)) from exc
+            return {"added": line}
 
     # ---------- read views ----------
     def today_view(self) -> dict:

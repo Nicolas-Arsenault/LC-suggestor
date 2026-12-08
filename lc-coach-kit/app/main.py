@@ -90,6 +90,16 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
         """Free text → draft fields (not saved). 503 when the CLI is missing/slow/failed."""
         return {"draft": guard(coach.parse_log, str(body.get("text", "")), body.get("prefill") or {})}
 
+    @app.post("/api/debrief")
+    def debrief(body: dict[str, Any] = Body(...)) -> dict:
+        return guard(coach.debrief, str(body.get("problem", "")), str(body.get("code", "")),
+                     str(body.get("stuck", "")))
+
+    @app.post("/api/reframe")
+    def add_reframe(body: dict[str, Any] = Body(...)) -> dict:
+        """Append a reframe to recognition_library.md — only on explicit user confirmation."""
+        return guard(coach.add_reframe, str(body.get("text", "")))
+
     @app.post("/api/import")
     def import_log(doc: dict[str, Any] = Body(...)) -> dict:
         return guard(coach.import_log, doc)

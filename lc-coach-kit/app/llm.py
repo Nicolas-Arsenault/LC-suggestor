@@ -231,3 +231,73 @@ and avoid near-duplicates. Return their slugs exactly as written.
 Candidates (slug | title | rating):
 {lines}"""
     return [str(s) for s in cli.run_json(prompt, PICK_SCHEMA).get("slugs", [])]
+
+
+# ---------------------------------------------------------------- debrief (M8)
+
+BUCKETS = ["reading", "execution", "complexity", "recognition", "knowledge"]
+# Debrief bucket → lc-log.json `reason` (schema has no "knowledge" tag; a knowledge gap is logged
+# as "pattern" — the technique wasn't available to recognize).
+BUCKET_TO_REASON = {"reading": "state", "execution": "bugs", "complexity": "slow",
+                    "recognition": "pattern", "knowledge": "pattern"}
+
+DEBRIEF_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "root_cause": {"type": "string"},
+        "fix": {"type": "string"},
+        "trigger": {"type": "string"},
+        "bucket": {"type": "string", "enum": BUCKETS},
+        "matched_reframe": {"type": "string"},
+        "new_reframe": {"type": "string"},
+    },
+    "required": ["root_cause", "fix", "trigger", "bucket", "matched_reframe", "new_reframe"],
+}
+
+METHOD_FALLBACK = ("Workflow: model-read; state plan + invariant; disqualify-the-tool; code to the invariant; "
+                   "trace n=1 and an adversarial case before submitting; on WA reproduce, don't guess.")
+LIBRARY_FALLBACK = "(no recognition library yet)"
+
+
+def debrief_prompt(method: str, library: str, digest: str, problem: str, code: str, stuck: str) -> str:
+    return f"""You are my LeetCode coach. Give a specific, honest debrief in the house style below —
+no generic praise, no full solution dump. Use my history to spot repeated mistakes.
+
+=== HOUSE METHOD (follow it) ===
+{method}
+
+=== RECOGNITION LIBRARY (canonical signal -> reframe entries) ===
+{library}
+
+=== MY RECENT HISTORY (digest) ===
+{digest}
+
+=== THIS ATTEMPT ===
+Problem: {problem.strip()[:200] or "(not given)"}
+Where I got stuck:
+{stuck.strip()[:2000]}
+My code:
+{code.strip()[:6000]}
+
+Answer fields:
+- root_cause: the REAL root cause (which workflow step failed / which invariant broke), 1-3 sentences.
+- fix: the concrete fix or correct approach, short; reference my code.
+- trigger: ONE line "signal -> technique" I can recognize cold next time.
+- bucket: reading | execution | complexity | recognition | knowledge.
+- matched_reframe: the library entry this matches, quoted briefly, or "" if none.
+- new_reframe: if this is a reframe NOT in the library, one line in the library's
+  "**signal** -> **reframe** (why)" style; else ""."""
+
+
+def debrief(cli: ClaudeCLI, method: str, library: str, digest: str,
+            problem: str, code: str, stuck: str) -> dict:
+    """Run a debrief; returns the sanitized fields + the lc-log reason for the bucket."""
+    if not (code.strip() or stuck.strip()):
+        raise LLMError("paste your code or describe where you got stuck")
+    raw = cli.run_json(debrief_prompt(method, library, digest, problem, code, stuck), DEBRIEF_SCHEMA)
+    bucket = raw.get("bucket") if raw.get("bucket") in BUCKETS else "recognition"
+    out = {k: str(raw.get(k) or "").strip() for k in
+           ("root_cause", "fix", "trigger", "matched_reframe", "new_reframe")}
+    out["bucket"] = bucket
+    out["reason"] = BUCKET_TO_REASON[bucket]
+    return out
