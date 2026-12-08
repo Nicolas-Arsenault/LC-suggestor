@@ -156,14 +156,38 @@ function savedMessage(r) {
 async function showLog() {
   const prefill = JSON.parse(sessionStorage.getItem("lc-prefill") || "{}");
   sessionStorage.removeItem("lc-prefill");
-  const out = h("div");
-  render(h("h1", {}, "Log a solve"), out);
-  out.append(entryForm(prefill, async (fields) => {
+  const title = h("h1", {}, prefill.name ? `Log · ${prefill.name}` : "Log a solve");
+
+  const save = async (fields) => {
     const r = await api("/api/entries", { method: "POST", body: fields });
     render(h("h1", {}, "Log a solve"), savedMessage(r),
       h("a", { class: "link secondary", href: "#today" }, "Back to Today"),
       h("button", { class: "link secondary", onclick: showLog }, "Log another"));
-  }));
+  };
+  const showForm = (values, banner) =>
+    render(title, banner || null, entryForm(values, save),
+      h("p", { class: "small muted" }, "Check the fields, then save."));
+
+  const { available } = await api("/api/llm").catch(() => ({ available: false }));
+  if (!available) return showForm(prefill, h("p", { class: "notice small muted" },
+    "Claude Code CLI not found — using the form."));
+
+  // Primary: free text → CLI parses → pre-filled form to confirm (ui_prompt.md screen 3).
+  const text = h("textarea", { placeholder:
+    "Describe how it went — e.g. \"solved median-K, missed that the median minimizes the shifts, ~30 min, 0 wrong\"" });
+  const status = h("p", { class: "thinking" });
+  const go = h("button", { class: "primary", onclick: async () => {
+    go.disabled = true; status.textContent = "thinking…";
+    try {
+      const { draft } = await api("/api/parse-log", { method: "POST", body: { text: text.value, prefill } });
+      showForm({ ...prefill, ...draft });
+    } catch (err) {
+      showForm({ ...prefill, note: text.value }, h("p", { class: "notice small" },
+        `Couldn't parse automatically (${err.message}). Fill the form instead.`));
+    }
+  } }, "Continue");
+  render(title, text, go, status,
+    h("button", { class: "link secondary", onclick: () => showForm(prefill) }, "enter manually"));
 }
 
 // ---------- Progress (read-only) ----------

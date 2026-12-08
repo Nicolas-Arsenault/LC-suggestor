@@ -2,7 +2,8 @@
 
 Run: ./run.sh (= `uvicorn app.main:create_app --factory`). `create_app(paths)` lets tests point at a tmp dir;
 the LC_DATA_DIR env var does the same for a running server (default: ./data).
-Errors: StoreError → 422 {"detail": message}; unknown entry id → 404.
+Errors: StoreError → 422 {"detail": message}; unknown entry id → 404; LLMError (CLI missing,
+timeout, bad output) → 503 so the UI can fall back to the form.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import KIT_DIR, DataPaths
+from .llm import ClaudeCLI, LLMError
 from .service import Coach
 from .store import StoreError
 
@@ -25,7 +27,7 @@ STATIC_DIR = KIT_DIR / "static"
 def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> FastAPI:
     if coach is None and paths is None and os.environ.get("LC_DATA_DIR"):
         paths = DataPaths(Path(os.environ["LC_DATA_DIR"]))
-    coach = coach or Coach(paths or DataPaths())
+    coach = coach or Coach(paths or DataPaths(), cli=ClaudeCLI())
     app = FastAPI(title="LC Coach", docs_url="/api/docs", redoc_url=None)
     app.state.coach = coach
 
@@ -44,6 +46,8 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
             raise HTTPException(422, str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(404, f"no entry {exc}") from exc
+        except LLMError as exc:
+            raise HTTPException(503, str(exc)) from exc
 
     @app.get("/api/today")
     def today() -> dict:
@@ -76,6 +80,15 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
     @app.delete("/api/entries/{entry_id}")
     def delete_entry(entry_id: str) -> dict:
         return guard(coach.delete_entry, entry_id)
+
+    @app.get("/api/llm")
+    def llm_status() -> dict:
+        return {"available": coach.llm_available()}
+
+    @app.post("/api/parse-log")
+    def parse_log(body: dict[str, Any] = Body(...)) -> dict:
+        """Free text → draft fields (not saved). 503 when the CLI is missing/slow/failed."""
+        return {"draft": guard(coach.parse_log, str(body.get("text", "")), body.get("prefill") or {})}
 
     @app.post("/api/import")
     def import_log(doc: dict[str, Any] = Body(...)) -> dict:

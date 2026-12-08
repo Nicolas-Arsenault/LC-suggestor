@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import decisions, queue, stats, store
+from . import decisions, llm, queue, stats, store
 from .config import DataPaths
 from .patterns import PATTERNS, RatingsIndex, normalize_slug
 from .state import CoachState, load_state, make_slot_of, save_state
@@ -37,10 +37,14 @@ def new_id() -> str:
 
 class Coach:
     def __init__(self, paths: DataPaths, clock: Clock = datetime.now,
-                 focus_picker: batch_mod.FocusPicker | None = None):
+                 focus_picker: batch_mod.FocusPicker | None = None,
+                 cli: llm.ClaudeCLI | None = None):
+        """cli=None disables every LLM feature (tests, or no CLI installed). When a cli is given
+        and no explicit focus_picker, batches ask the CLI to pick focus problems."""
         self.paths = paths
         self.clock = clock
-        self.focus_picker = focus_picker
+        self.cli = cli
+        self.focus_picker = focus_picker or (self._cli_focus_picker if cli else None)
         self.lock = threading.Lock()
         self.index = RatingsIndex.load(paths.ratings)
         store.load_log(paths.log)  # fail fast on a broken log before anything else
@@ -82,6 +86,32 @@ class Coach:
         ev = self._evaluate(log, state)
         save_state(self.paths.coach_log, decisions.apply(state, ev, self.now_ms()))
         return ev
+
+    # ---------- LLM (Claude Code CLI) ----------
+    def llm_available(self) -> bool:
+        return bool(self.cli and self.cli.available())
+
+    def _require_cli(self) -> llm.ClaudeCLI:
+        if not self.llm_available():
+            raise llm.LLMError("Claude Code CLI not available — use the form.")
+        return self.cli
+
+    def digest(self) -> str:
+        """Bounded context for CLI calls (never the full log/ratings)."""
+        log = self._log()
+        state = self._state(log)
+        due = queue.due_items(self._queue(log), self.today())
+        return llm.build_digest(log["entries"], stats.live_entries(log), state, due, self.today())
+
+    def _cli_focus_picker(self, candidates: list[dict], focus: str, k: int) -> list[str]:
+        if not self.llm_available():
+            return []
+        doc = llm.read_kit_doc(self.paths.data_dir, "interview_class_filter.md", llm.FILTER_FALLBACK)
+        return llm.pick_focus(self.cli, candidates, focus, k, doc)
+
+    def parse_log(self, text: str, prefill: dict | None = None) -> dict:
+        """Free text → draft entry fields for the user to confirm. Nothing is saved."""
+        return llm.parse_free_text(self._require_cli(), text, prefill or {})
 
     # ---------- read views ----------
     def today_view(self) -> dict:
