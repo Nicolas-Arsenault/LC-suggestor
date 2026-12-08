@@ -188,12 +188,15 @@ class FocusChoice:
 
 
 def choose_focus(skills: dict[str, PatternSkill], current: str | None,
-                 core: list[str] = CORE_PATTERNS, freq: Freq | None = None) -> FocusChoice:
-    """Sticky, interview-weighted focus selection over `core` (patterns.core_patterns(band)).
+                 core: list[str] = CORE_PATTERNS, freq: Freq | None = None,
+                 gains: dict[str, float] | None = None) -> FocusChoice:
+    """Sticky focus selection over `core` (patterns.core_patterns(band)).
 
     - current focus is a core pattern that isn't passing → keep it (upskill until passing)
-    - else pick the highest priority (gap × interview weight) non-passing core pattern;
-      ties → more interview-frequent, then name
+    - else, with `gains` (expected.py: how much practising a pattern would raise your expected
+      clean rate on recent big-tech questions) → the non-passing core pattern with the largest gain
+    - without gains (no big-tech data / classification yet) → the highest priority
+      (gap × interview weight); ties → more interview-frequent, then name
     - every core pattern passing → keep current (the band raise handles moving forward)
     """
     cur = current if current in core else None
@@ -207,9 +210,14 @@ def choose_focus(skills: dict[str, PatternSkill], current: str | None,
         keep = cur or core[0]
         return FocusChoice(keep, current or "", False, "every core pattern is passing")
     table = PATTERN_FREQUENCY if freq is None else freq
-    best = max(cands, key=lambda s: (s.priority, table.get(s.pattern, 0), s.pattern))
-    why = (f"largest interview-weighted gap: {round(best.gap)} below the bar × "
-           f"{interview_weight(best.pattern, freq):.1f} interview weight")
+    if gains and any(gains.get(s.pattern, 0) > 0 for s in cands):
+        best = max(cands, key=lambda s: (gains.get(s.pattern, 0.0), s.priority, s.pattern))
+        why = (f"raises your expected clean rate on recent big-tech questions the most "
+               f"(+{gains[best.pattern] * 100:.1f} points from the next block)")
+    else:
+        best = max(cands, key=lambda s: (s.priority, table.get(s.pattern, 0), s.pattern))
+        why = (f"largest interview-weighted gap: {round(best.gap)} below the bar × "
+               f"{interview_weight(best.pattern, freq):.1f} interview weight")
     if cur and skills[cur].passing:
         why = f"{PATTERNS[cur]} is now passing; next: " + why
     return FocusChoice(best.pattern, current or "", best.pattern != current, why)

@@ -75,7 +75,11 @@ instead of 1. Log your minutes.
 
 **Coverage:** a pattern passes only when its key subpatterns (the variants big tech asks most, covering 80% of its
 asks) each have a clean, on-time cold solve in the last 45 days. Focus problems aim at the missing ones first, and a
-pattern you haven't touched in 3 weeks gets a maintenance problem. Progress shows the checklist. Premium-only problems are served (`BatchConfig.serve_premium`).
+pattern you haven't touched in 3 weeks gets a maintenance problem. Progress shows the checklist.
+
+**One number for readiness:** Today shows ≈ how many recent big-tech questions rated 1600–2000 you'd solve clean.
+It's computed from your pattern ratings and coverage, weighted by how often and how recently each question was
+asked. When a focus pattern passes, the next focus is the one whose practice would raise that number most. Premium-only problems are served (`BatchConfig.serve_premium`).
 
 Open the URL: **Today** → *Start today's batch* → solve → **Log** → **Progress**.
 
@@ -120,6 +124,7 @@ All milestones so far are built:
 17. measured, calibrated estimates (±130)
 18. subpattern taxonomy + CLI classification drive ratings and focus picks
 19. time-aware scoring + subpattern coverage gate passing; maintenance slot
+20. expected readiness (% of big-tech questions you'd clean-solve) drives focus
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.

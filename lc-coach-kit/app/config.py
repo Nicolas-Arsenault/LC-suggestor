@@ -320,6 +320,21 @@ COVERAGE = CoverageConfig()
 
 
 @dataclass(frozen=True)
+class ExpectedConfig:
+    """Expected readiness (app/expected.py).
+    low/high: the rating range of big-tech questions it averages over (the goal range).
+    uncovered_factor: P(clean) multiplier for a problem whose subpattern you haven't covered.
+    step: the rating a focus block is assumed to add when ranking patterns by gain."""
+    low: int = 1600
+    high: int = 2000
+    uncovered_factor: float = 0.7
+    step: int = 100
+
+
+EXPECTED = ExpectedConfig()
+
+
+@dataclass(frozen=True)
 class GoalConfig:
     """Long-term goal (user, 2026-12-08): interview-type problems up to 1800–2000, the hard end
     of big-tech loops. Reached when the band's top (the passing bar) is >= target_high."""

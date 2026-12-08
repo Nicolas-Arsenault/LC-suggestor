@@ -65,6 +65,9 @@ async function showToday() {
       t.focus_rating !== null ? h("span", { class: "muted" }, ` · ${t.focus_rating} → ${t.focus_bar}`) : null,
       h("br"), h("span", { class: "muted small" }, t.focus_why)),
     h("h1", {}, "Big-tech readiness"),
+    t.expected && t.expected.value !== null
+      ? h("p", { class: "line" }, `≈ ${t.expected.value}% of recent big-tech questions (${fmtBand(t.expected.range)}) you'd solve clean`)
+      : null,
     h("p", { class: "line" }, `${t.readiness_met}/${t.readiness_total} criteria met`,
       h("a", { class: "link small", href: "#progress", style: "margin-left:10px" }, "details")),
     h("h1", {}, "Re-solves"),
