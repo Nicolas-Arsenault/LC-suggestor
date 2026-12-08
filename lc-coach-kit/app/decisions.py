@@ -107,14 +107,17 @@ def evaluate(state: CoachState, entries: list[dict], baseline_ts: int, today: da
              kcfg: SkillConfig = SKILL, freq: dict[str, float] | None = None,
              estimated: Callable[[dict], tuple[float, float] | None] | None = None,
              patterns_of: Callable[[dict], list[str]] | None = None,
-             missing: dict[str, list[str]] | None = None) -> Evaluation:
+             missing: dict[str, list[str]] | None = None,
+             gains_of: Callable[[dict[str, PatternSkill]], dict[str, float]] | None = None) -> Evaluation:
     """`entries` = the whole log (history is down-weighted inside the rating, never dropped).
     `freq` = pattern frequency table for the focus priority (heat.effective_frequency); None →
     the static table. `estimated(entry)` gives (estimated rating, weight) for unrated problems
-    (skill.rate_patterns)."""
+    (skill.rate_patterns). `gains_of(skills)` → pattern → expected-readiness gain (expected.py);
+    focus picks the largest one when given."""
     live = [e for e in entries if e["ts"] >= baseline_ts]
     skills = rate_patterns(entries, baseline_ts, state.band, today, kcfg, freq, estimated, patterns_of, missing)
-    choice = choose_focus(skills, state.focus, core_patterns(state.band), freq)
+    gains = gains_of(skills) if gains_of else None
+    choice = choose_focus(skills, state.focus, core_patterns(state.band), freq, gains)
     s = skills[choice.chosen]
     bar = state.band[1]
     label = PATTERNS.get(choice.chosen, choice.chosen)

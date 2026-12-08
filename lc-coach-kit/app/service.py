@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import catalog, classify, coverage, dashboard_md, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
+from . import catalog, classify, coverage, dashboard_md, expected, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
 from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, core_patterns, normalize_slug, patterns_for_entry
 from .taxonomy import SUBPATTERNS, TAXONOMY, explicit_pairs
@@ -258,13 +258,51 @@ class Coach:
         return queue.build_queue(log["entries"], self.index, self._coach().get("resolve_queue"))
 
     def _evaluate(self, log: dict, state: CoachState) -> decisions.Evaluation:
-        return decisions.evaluate(state, log["entries"], self._baseline(log), self.today(),
-                                  freq=self._freq(), estimated=self._estimated_rating,
-                                  patterns_of=self.attempt_patterns, missing=self._missing(log))
-
-    def _missing(self, log: dict) -> dict[str, list[str]]:
         cov = self._coverage(log)
-        return {p: cov.missing(p) for p in cov.key}
+        problems = self._readiness_problems()
+        covered = set(cov.covered)
+        return decisions.evaluate(
+            state, log["entries"], self._baseline(log), self.today(),
+            freq=self._freq(), estimated=self._estimated_rating, patterns_of=self.attempt_patterns,
+            missing={p: cov.missing(p) for p in cov.key},
+            gains_of=lambda skills: expected.gains(problems, {p: s.rating for p, s in skills.items()},
+                                                   covered, cov.key))
+
+    def _readiness_problems(self) -> list[expected.Problem]:
+        """Hot big-tech problems rated (zerotrac or estimated) in the goal range, with their primary
+        pattern (classification, else LeetCode tags). Rebuilt when any input file changes."""
+        files = (self.paths.classifications, self.paths.company_freq, self.paths.estimates, self.paths.catalog)
+        stamp = tuple(f.stat().st_mtime if f.exists() else None for f in files)
+        hit = self._mtime_cache.get("_readiness")
+        if hit and hit[0] == stamp:
+            return hit[1]
+        h, classes, cat, index = self._heat()[0], self._classes(), self._catalog(), self.index
+        lo, hi = expected.EXPECTED.low, expected.EXPECTED.high
+        out = []
+        for slug, w in h.heat.items():
+            item = index.by_slug.get(slug)
+            if w <= 0 or not item or not lo <= item["rating"] <= hi:
+                continue
+            pairs = classes.get(slug)
+            if pairs:
+                pattern, sub = pairs[0]
+            else:
+                tagp = [batch_mod.TAG_TO_PATTERN[t] for t in (cat.get(slug, {}).get("tags") or h.topics.get(slug, []))
+                        if t in batch_mod.TAG_TO_PATTERN and batch_mod.TAG_TO_PATTERN[t] != "arrays_hashing"]
+                if not tagp:
+                    continue
+                pattern, sub = tagp[0], None
+            out.append(expected.Problem(slug, w, float(item["rating"]), pattern, sub))
+        self._mtime_cache["_readiness"] = (stamp, out)
+        return out
+
+    def expected_readiness(self, log: dict, ev: decisions.Evaluation) -> dict:
+        """Today/Progress: ≈ share of recent big-tech questions (goal range) you'd clean-solve."""
+        problems = self._readiness_problems()
+        r = expected.readiness(problems, {p: s.rating for p, s in ev.skills.items()},
+                               set(self._coverage(log).covered))
+        return {"value": None if r is None else round(r * 100), "problems": len(problems),
+                "range": [expected.EXPECTED.low, expected.EXPECTED.high]}
 
     def _decide_and_save(self, log: dict) -> decisions.Evaluation:
         """Re-evaluate after a change, apply fired decisions, persist state, refresh the md mirror."""
@@ -359,6 +397,7 @@ class Coach:
             "focus_why": ev.choice.why,
             "due_count": len(due),
             "batch": self._batch_summary(log, state),
+            "expected": self.expected_readiness(log, ev),
             "readiness_met": sum(c.met for c in ready),
             "readiness_total": len(ready),
         }
@@ -399,6 +438,7 @@ class Coach:
             "heat": self.heat_status(),
             "ratings": self.ratings_status(),
             "classify": self.classify_status(),
+            "expected": self.expected_readiness(log, ev),
             "live_count": len(live),
             "history_count": len(history),
         }

@@ -26,6 +26,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/taxonomy.py` | Pattern → subpattern table (the variants big tech asks); subpattern labels double as log topics. |
 | `app/classify.py` | Claude CLI classifies problems into (pattern, subpattern), cached; background job. |
 | `app/coverage.py` | Key subpatterns (by heat), coverage from cold-clean on-time solves, focus targets, maintenance. |
+| `app/expected.py` | Expected readiness (share of recent big-tech questions you'd clean-solve) and per-pattern gains that drive focus. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
 | `app/bootstrap.py` | First-run setup for `./run.sh`: creates missing data files, downloads public ratings once. |
@@ -428,6 +429,23 @@ them. LeetCode tags can't see intervals, ad-hoc observations or any subpattern e
   date, and the share of asks. The focus pattern is expanded.
 - **Config:** `CoverageConfig` (`key_share` 0.8, `window_days` 45, `maintenance_days` 21);
   `SkillConfig.coverage_gap_per_sub` 25.
+
+## Expected readiness drives focus (`expected.py`)
+**Why (user goal, 2026-12-08):** "increase my level across the patterns, weighted by how often they are asked".
+This turns that goal into one number, and focus picks the pattern that raises it most.
+- **Readiness** = Σ heat × P(clean) / Σ heat over the hot big-tech problems rated (zerotrac or estimated)
+  1600–2000.
+  - P(clean) = E(S_pattern, R) (the Elo expectation from `skill.py`) × 0.7 if the problem's subpattern isn't
+    covered.
+  - A problem's pattern is its primary classification, else its first non-array tag pattern.
+- **Today** shows "≈ X% of recent big-tech questions (1600–2000) you'd solve clean". Progress gets the same value.
+- **Gain of a pattern:** how much readiness would rise if the next focus block raised that pattern's rating by +100
+  *and* covered its key subpatterns.
+- **Focus:** when the current focus passes, the next one is the non-passing core pattern with the largest gain,
+  replacing gap × frequency. The current focus still stays until it passes.
+  - Without big-tech data or ratings in range, all gains are 0 and focus falls back to gap × interview weight.
+  - The focus line says "raises your expected clean rate on recent big-tech questions the most (+N points)".
+- **Config:** `ExpectedConfig` (`low` 1600, `high` 2000, `uncovered_factor` 0.7, `step` 100).
 
 ## LeetCode catalog (`catalog.py`)
 - **What:** LeetCode's problem-list GraphQL query (`questionList`, 100 per page, 1 request/second, ~42 requests).
