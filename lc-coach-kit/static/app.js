@@ -227,6 +227,9 @@ async function showProgress() {
     h("section", {},
       h("h1", {}, `Pattern ratings (bar ${p.bar})`),
       h("p", { class: "muted small" }, "Weakest for interviews first. Green = passing · amber = within 100 · red = below · grey = fewer than 5 attempts."),
+      h("p", { class: "muted small" }, p.heat.available
+        ? `Weighted by what big tech asked recently: ${p.heat.problems} problems, data from ${p.heat.fetched}.`
+        : "Weighted by built-in topic frequencies (big-tech data not downloaded yet: it refreshes on ./run.sh)."),
       h("div", { class: "chips" }, p.patterns.map((x) =>
         h("span", { class: `chip ${x.state}${x.pattern === p.focus ? " focus" : ""}`,
                     title: `${x.attempts} attempts · fail ${pct(x.fail_rate)} · ${x.state}` },

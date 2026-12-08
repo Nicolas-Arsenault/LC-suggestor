@@ -21,6 +21,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/library.py` | User-confirmed, idempotent, atomic append of a reframe to `recognition_library.md`. |
 | `app/tags.py` | Automatic, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
 | `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
+| `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
 | `app/bootstrap.py` | First-run setup for `./run.sh`: creates missing data files, downloads public ratings once. |
 | `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
@@ -135,7 +136,8 @@ pattern its topics map to (`Mock` is not a pattern).
 - **History is included at half weight** (user choice), even though it's failure-biased; recency decay fades it out.
 
 **Focus (interview-optimizing).** Candidates are the band's core patterns (`patterns.core_patterns(band)`) that aren't passing.
-- **Priority** = gap × interview weight, weight = `1 + min(freq, 20)/20` from `PATTERN_FREQUENCY`
+- **Priority** = gap × interview weight, weight = `1 + min(freq, 20)/20`, `freq` from the big-tech table
+  (`heat.effective_frequency`, see *Big-tech heat*) or the static `PATTERN_FREQUENCY` without the dataset
   (Arrays & hashing 2.0, DP 1.75, graphs 1.6, greedy 1.45, union-find 1.15, tries 1.1).
   - **Cap at 20%:** Arrays & hashing (53%) is a catch-all tag; uncapped, an *untested* arrays pattern outranked
     union-find after 6 straight misses.
@@ -197,6 +199,8 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
   slot `[high−25, high]` is a tail slot (a cross-pattern readiness check). Each pick comes from the top 70 of its
   window with probability 0.7.
 - **Tail weighting:** 1 + asked-topic frequency, ×2 for patterns that aren't passing (re-tests decayed or untested ones).
+- **Heat boost:** every focus and tail draw is also weighted × `heat.boost(slug)` (1 to 4), so big tech's recent asks
+  win at equal rating. The dataset's topics fill in tags the tag cache lacks (the cache wins).
 - **No repeats:** everything attempted (any name variant), everything previously served, plus the coach log's
   `problems` and `still_open_proposed`.
 - **Interview-class filter:** default KEEP. DROP when cached LeetCode tags include an exotic topic (game theory,
@@ -318,6 +322,40 @@ status. Each screen has one primary action.
 - **Effect on batches:** focus slots draw from problems tagged with the focus pattern. DROP tags filter out
   exotic topics. The tail is weighted by asked-topic frequency. Tag → pattern mapping is `batch.TAG_TO_PATTERN`.
 
+## Big-tech heat (`heat.py`)
+**Why:** the user's goal is to be ready for what big tech asks *now* (user decision 2026-12-08: no single target
+company, the combined big-tech signal, recency-weighted). The static `PATTERN_FREQUENCY` table knew neither.
+- **Source:** the public GitHub repo `liquidslr/leetcode-company-wise-problems`. On 2026-12-08 it was the freshest of
+  the 3 candidates checked (last update 2026-10-20). It has 30-day / 3-month / 6-month / older windows.
+  - Files: `<Company>/<n>. <Window>.csv` with `Difficulty, Title, Frequency (0–100, relative within the file),
+    Acceptance Rate, Link, Topics`.
+  - **No license:** the data is downloaded for personal use into the git-ignored data dir and is never committed.
+- **Companies** (`HeatConfig.companies`, equal weight): Google, Meta, Amazon, Microsoft, Apple, Uber, Bloomberg,
+  LinkedIn, Airbnb, Netflix, ByteDance, TikTok, DoorDash, Stripe, Databricks, Snowflake, Nvidia, Salesforce,
+  Oracle, Adobe.
+- **Heat** = Σ company × Σ window `window_weight × freq/100`, with windows 30d 1.0 · 3mo 0.6 · 6mo 0.35 · older 0.1.
+  The windows overlap, so a recent ask counts in several of them: that adds to the recency boost on purpose.
+- **Per-pattern frequency** = heat share of MEDIUM/HARD problems whose topics map to the pattern (EASY ones like
+  Two Sum top every list but say little about 1600–2000).
+  - Patterns the tags can't see (intervals, knapsack, LIS, interval DP) keep their static value
+    (`heat.effective_frequency`).
+  - Real data, 2026-12-08: arrays 82%, DP 20%, graphs 15.5%, binary search 14%, greedy 11.6%, stack 11.5%,
+    two pointers 11.4%, heap 8.8%, … The 20% cap in `interview_weight` still applies.
+- **Batch boost:** `1 + 3 × min(1, heat / P90)`. Problems big tech never asked keep × 1, so they become less likely
+  but are never excluded.
+- **Cache:** `data/company_freq.json` keeps the raw frequencies, so `HeatConfig` weights can be retuned without
+  a new download. The service reloads it when the file's mtime changes.
+- **Refresh:** `./run.sh` (bootstrap) downloads it when missing or older than 30 days: 80 GETs to
+  `raw.githubusercontent.com` with a generic User-Agent, and no user data is sent. Refresh by hand with
+  `python -m app.heat data --force`, which also prints the pattern table.
+- **Failure:** a failed download only warns. An older copy is kept; with no copy, the static table is used.
+  A 404 (company without a list for a window) is skipped and recorded in `missing`.
+- **Tag fetching:** problems whose topics the dataset already gives are skipped by the LeetCode tag fetcher.
+- **Limitation, open decision:** zerotrac rates only contest problems, and batches serve rated problems only.
+  Of the 200 hottest MEDIUM/HARD problems, only 43 are rated, so most classic interview problems (LRU Cache, …)
+  are never served.
+- **UI:** Progress says whether ratings are weighted by big-tech data (count and date) or by the built-in table.
+
 ## Readiness (`readiness.py`) — SPEC finish line
 Only live entries count. Thresholds are in `config.ReadinessConfig`.
 | # | Criterion | Met when |
@@ -368,6 +406,7 @@ one command. It creates **only missing** files and never overwrites:
 | `lc-log.json` | a copy of `lc-log.example.json` (empty log, `startLow` 1600) |
 | `lc-coach-log.json` | `{"meta": {"band": [startLow, startLow+150]}}`; focus is then seeded from pattern ratings |
 | `zerotrac_ratings.json` | downloaded once from the public zerotrac dataset (`data.json`), converted to `[{rating, title, slug}]` |
+| `company_freq.json` | big-tech frequencies (`heat.py`); re-downloaded when older than 30 days; failure only warns |
 - **External call:** one GET to `raw.githubusercontent.com` with a generic User-Agent; no user data is sent.
 - **Failure:** a failed download, or one with < 500 problems, stops `run.sh` with a clear message and writes no
   ratings file. Rerun when online.

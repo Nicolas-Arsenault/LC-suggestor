@@ -71,6 +71,11 @@ class DataPaths:
         """The active batch (service.Coach): kept until every problem in it is logged."""
         return self.data_dir / "current_batch.json"
 
+    @property
+    def company_freq(self) -> Path:
+        """Big-tech company-frequency dataset (app/heat.py), downloaded by bootstrap; git-ignored."""
+        return self.data_dir / "company_freq.json"
+
 
 @dataclass(frozen=True)
 class SkillConfig:
@@ -188,6 +193,46 @@ class ReadinessConfig:
 
 
 READINESS = ReadinessConfig()
+
+
+@dataclass(frozen=True)
+class HeatConfig:
+    """Big-tech "heat" (app/heat.py): how often and how recently big tech asked each problem.
+
+    heat(problem) = Σ_company company_weight × Σ_window window_weight[window] × frequency/100,
+    where frequency (0–100) is relative within one company+window list of the dataset.
+    - companies: the combined big-tech signal (user decision 2026-12-08: no single target company,
+      every big-tech company counts equally). Folder names of the dataset repo.
+    - window_weights: recent asks weigh most. The windows overlap (a problem asked last week is in
+      the 30-day AND the 3-month list), which adds to the recency boost on purpose.
+    - pattern_difficulties: only these difficulties shape the per-pattern frequency (EASY problems
+      like Two Sum top every list but say little about the 1600–2000 goal).
+    - batch_boost / boost_percentile: in a batch draw, a problem's weight is multiplied by
+      1 + batch_boost × min(1, heat / P), P = the boost_percentile of non-zero heats.
+      Never-asked problems keep weight × 1: they're less likely, not excluded.
+    - max_age_days: run.sh re-downloads the dataset when the cached copy is older than this.
+    """
+    repo_raw: str = "https://raw.githubusercontent.com/liquidslr/leetcode-company-wise-problems/main"
+    companies: tuple[str, ...] = (
+        "Google", "Meta", "Amazon", "Microsoft", "Apple", "Uber", "Bloomberg", "LinkedIn", "Airbnb",
+        "Netflix", "ByteDance", "TikTok", "DoorDash", "Stripe", "Databricks", "Snowflake", "Nvidia",
+        "Salesforce", "Oracle", "Adobe",
+    )
+    window_files: tuple[tuple[str, str], ...] = (
+        ("30d", "1. Thirty Days.csv"), ("3mo", "2. Three Months.csv"),
+        ("6mo", "3. Six Months.csv"), ("older", "4. More Than Six Months.csv"),
+    )
+    window_weights: tuple[tuple[str, float], ...] = (
+        ("30d", 1.0), ("3mo", 0.6), ("6mo", 0.35), ("older", 0.1),
+    )
+    pattern_difficulties: tuple[str, ...] = ("MEDIUM", "HARD")
+    batch_boost: float = 3.0
+    boost_percentile: float = 0.9
+    max_age_days: int = 30
+    min_problems: int = 200   # sanity check on a download
+
+
+HEAT = HeatConfig()
 
 
 @dataclass(frozen=True)

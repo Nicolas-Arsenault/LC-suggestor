@@ -11,7 +11,9 @@ Then open **http://127.0.0.1:8000**. Needs Python 3.12+.
 
 The first run sets up a virtualenv, installs dependencies, creates an empty practice log and downloads public
 LeetCode problem ratings ([zerotrac](https://github.com/zerotrac/leetcode_problem_rating)) once.
-Everything stays on your machine.
+It also downloads big-tech company question frequencies
+([liquidslr/leetcode-company-wise-problems](https://github.com/liquidslr/leetcode-company-wise-problems)) and
+refreshes them monthly. Everything stays on your machine.
 
 | Today | Batch | Progress |
 |---|---|---|
@@ -29,7 +31,8 @@ Everything stays on your machine.
 The repo is public. Personal data and the original coaching-kit prompts are **git-ignored**
 and live only on your machine (see `.gitignore`):
 - `lc-coach-kit/data/*.json` (your tracker `lc-log.json`, `lc-coach-log.json`, the ratings dump),
-  except the blank template `lc-coach-kit/data/lc-log.example.json`
+  except the blank template `lc-coach-kit/data/lc-log.example.json`.
+  This includes the downloaded big-tech frequencies `company_freq.json`, which are never redistributed.
 - `lc-coach-kit/data/*.md`, `SPEC.md`, `build_prompt.md`, the kit `README.md`
 - `lc-coach-kit/data/backups/`
 
@@ -48,6 +51,12 @@ Without the CLI the app still works (form + random picks). Optional: `LC_CLAUDE_
 **Topic tags (automatic, external):** the app fetches LeetCode topic tags for problems near your band in the
 background (1 request/second, cached in `data/tags_cache.json`; stops if LeetCode rate-limits it). Tags make focus
 picks precise and filter exotic topics. Turn it off with `LC_AUTO_TAGS=0 ./run.sh`.
+
+**Big-tech frequencies (automatic, external):** `./run.sh` downloads which problems Google, Meta, Amazon, Microsoft
+and 16 other big-tech companies asked, by recency (last 30 days counts most). It does this when the copy is missing or
+older than 30 days, and caches it in `data/company_freq.json`. Batches prefer problems big tech asked recently, and the
+focus choice uses how often each pattern is asked. If the download fails, the built-in frequencies are used.
+Refresh by hand: `.venv/bin/python -m app.heat data --force`.
 
 Open the URL: **Today** → *Start today's batch* → solve → **Log** → **Progress**.
 
@@ -72,7 +81,7 @@ There is no CD step: this is a local app with no deploy target.
 - `lc-coach-kit/data/lc-coach-log.json` — derived cache; if it disagrees with `lc-log.json`, the log wins.
 
 ## Status
-All 10 milestones are built:
+All milestones so far are built:
 1. storage + import
 2. stats
 3. decisions
@@ -85,6 +94,9 @@ All 10 milestones are built:
 10. readiness + markdown mirror
 11. pattern ratings (replace "graduated": continuous, interview-weighted focus)
 12. one-command setup + logo
+13. batch stays until logged; automatic tags
+14. goal 1800–2000, interview-type only
+15. big-tech heat: recency-weighted company frequencies drive batches and focus
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.
@@ -99,7 +111,8 @@ All 10 milestones are built:
 **How focus and band move.** Every pattern has a rating on the problem-rating scale, from your results
 (harder problems and recent attempts count more; old pre-app history counts half). A pattern *passes* the band
 when it's rated at the band's top with ≥ 5 attempts.
-- Focus = the pattern where improving pays off most in interviews (gap to the bar × how often it's asked).
+- Focus = the pattern where improving pays off most in interviews (gap to the bar × how often big tech asked it
+  recently).
   It stays until it passes; focus problems are served at that pattern's own level.
 - Patterns can slip below the bar again and come back into focus. Nothing is ever "done".
 - When at least 85% of core patterns pass, none is more than 100 below the bar, and you've done 10 cold problems

@@ -90,15 +90,20 @@ def solve_rating(samples: list[tuple[float, float, float]], prior_rating: float,
 FREQ_CAP = 20.0  # % — Arrays & hashing (53%) is a catch-all tag on half of all problems
 
 
-def interview_weight(pattern: str) -> float:
-    """1 + min(frequency, 20)/20: Arrays & hashing → 2.0, DP 1.75, graphs 1.6, greedy 1.45,
-    union-find 1.15, tries 1.1. Capped so an untested catch-all tag can't outrank a pattern
-    with a demonstrated gap (e.g. union-find after 6 straight misses)."""
-    return 1.0 + min(PATTERN_FREQUENCY.get(pattern, 0), FREQ_CAP) / 20.0
+Freq = dict[str, float]  # pattern → asked frequency in %
+
+
+def interview_weight(pattern: str, freq: Freq | None = None) -> float:
+    """1 + min(frequency, 20)/20, frequency in % from `freq` (heat.effective_frequency: big-tech,
+    recency-weighted) or the static PATTERN_FREQUENCY when None. Capped so an untested catch-all
+    tag (Arrays & hashing) can't outrank a pattern with a demonstrated gap (e.g. union-find after
+    6 straight misses)."""
+    table = PATTERN_FREQUENCY if freq is None else freq
+    return 1.0 + min(table.get(pattern, 0), FREQ_CAP) / 20.0
 
 
 def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today: date,
-                  cfg: SkillConfig = SKILL) -> dict[str, PatternSkill]:
+                  cfg: SkillConfig = SKILL, freq: Freq | None = None) -> dict[str, PatternSkill]:
     """Rate every pattern (all keys except "other") for `band`. Pure.
 
     Entries before `baseline_ts` count with history_weight; redo/drill with redo_weight.
@@ -129,7 +134,7 @@ def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today:
         gap = 0.0 if passing else max(0.0, high - rating)
         # an under-sampled pattern already rated above the bar still needs attempts:
         # give it a minimal priority (1 point) so it isn't ignored, without faking its gap
-        priority = 0.0 if passing else max(gap, 1.0) * interview_weight(p)
+        priority = 0.0 if passing else max(gap, 1.0) * interview_weight(p, freq)
         out[p] = PatternSkill(p, rating, counts[p], wn, fail, passing, gap, priority)
     return out
 
@@ -143,7 +148,7 @@ class FocusChoice:
 
 
 def choose_focus(skills: dict[str, PatternSkill], current: str | None,
-                 core: list[str] = CORE_PATTERNS) -> FocusChoice:
+                 core: list[str] = CORE_PATTERNS, freq: Freq | None = None) -> FocusChoice:
     """Sticky, interview-weighted focus selection over `core` (patterns.core_patterns(band)).
 
     - current focus is a core pattern that isn't passing → keep it (upskill until passing)
@@ -161,9 +166,10 @@ def choose_focus(skills: dict[str, PatternSkill], current: str | None,
     if not cands:
         keep = cur or core[0]
         return FocusChoice(keep, current or "", False, "every core pattern is passing")
-    best = max(cands, key=lambda s: (s.priority, PATTERN_FREQUENCY.get(s.pattern, 0), s.pattern))
+    table = PATTERN_FREQUENCY if freq is None else freq
+    best = max(cands, key=lambda s: (s.priority, table.get(s.pattern, 0), s.pattern))
     why = (f"largest interview-weighted gap: {round(best.gap)} below the bar × "
-           f"{interview_weight(best.pattern):.1f} interview weight")
+           f"{interview_weight(best.pattern, freq):.1f} interview weight")
     if cur and skills[cur].passing:
         why = f"{PATTERNS[cur]} is now passing; next: " + why
     return FocusChoice(best.pattern, current or "", best.pattern != current, why)

@@ -22,7 +22,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .config import BATCH, SKILL, BatchConfig, SkillConfig
+from .config import BATCH, HEAT, SKILL, BatchConfig, HeatConfig, SkillConfig
+from .heat import EMPTY as NO_HEAT, Heat
 from .patterns import PATTERN_FREQUENCY, RatingsIndex, normalize_slug
 from .queue import QueueItem
 from .state import CoachState
@@ -135,7 +136,8 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                    due: list[QueueItem], rng: random.Random, tags: Tags | None = None,
                    coach: dict | None = None, focus_picker: FocusPicker | None = None,
                    focus_rating: float | None = None, unsettled: set[str] | None = None,
-                   cfg: BatchConfig = BATCH, kcfg: SkillConfig = SKILL) -> Batch:
+                   heat: Heat | None = None, freq: dict[str, float] | None = None,
+                   cfg: BatchConfig = BATCH, kcfg: SkillConfig = SKILL, hcfg: HeatConfig = HEAT) -> Batch:
     """Compose one batch. Raises nothing for thin data: it returns fewer items plus a note.
 
     - Focus slots come from [focus_rating, focus_rating + focus_window] — the focus pattern's own
@@ -144,10 +146,21 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
       band readiness across patterns. Tail weight = 1 + asked-topic frequency, ×2 when a tagged
       pattern is in `unsettled` (not passing / too few attempts), to re-test decayed or unknown ones.
 
+    Big-tech heat (heat.py, optional): every focus and tail draw is weighted × heat.boost(slug), so
+    at the same rating a problem big tech asked often and recently is preferred. The dataset's
+    topics fill in tags for problems missing from the tag cache (the cache wins). `freq` (pattern →
+    asked %, heat.effective_frequency) replaces the static PATTERN_FREQUENCY in the tail weight.
+
     Order of the returned items: due re-solves first (most overdue), then new problems in a
     shuffled order (so focus vs tail position doesn't leak which is which).
     """
-    tags = tags or {}
+    heat = heat or NO_HEAT
+    tags = {**heat.topics, **(tags or {})}
+    freq = PATTERN_FREQUENCY if freq is None else freq
+
+    def hot(c: dict) -> float:
+        return heat.boost(c["slug"], hcfg)
+
     notes: list[str] = []
     excluded = excluded_slugs(entries, state, coach, index)
     low, high = state.band
@@ -191,7 +204,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     focus = state.focus
     tagged_focus = [c for c in focus_pool if focus in (patterns_of(c["slug"], tags) or set())]
     remaining = n_focus
-    k = edge_first(tagged_focus, f_lo, f_hi, remaining, "focus")
+    k = edge_first(tagged_focus, f_lo, f_hi, remaining, "focus", hot)
     focus_tagged = k
     remaining -= k
     if remaining and focus_picker:
@@ -209,7 +222,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
         focus_tagged += min(len(picked), remaining)
         remaining -= min(len(picked), remaining)
     if remaining:
-        remaining -= edge_first(focus_pool, f_lo, f_hi, remaining, "focus")
+        remaining -= edge_first(focus_pool, f_lo, f_hi, remaining, "focus", hot)
         notes.append(f"not enough tagged focus problems — some focus slots are untagged picks in "
                      f"{f_lo}–{f_hi} (topic tags are still being fetched in the background)")
 
@@ -217,8 +230,8 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     def tail_weight(c: dict) -> float:
         pats = patterns_of(c["slug"], tags)
         if not pats:
-            return 5.0  # unknown → neutral weight
-        w = 1.0 + max(PATTERN_FREQUENCY.get(p, 0) for p in pats)
+            return 5.0 * hot(c)  # unknown → neutral weight
+        w = (1.0 + max(freq.get(p, 0) for p in pats)) * hot(c)
         return w * 2 if pats & unsettled else w
 
     tail_k = n_tail + remaining

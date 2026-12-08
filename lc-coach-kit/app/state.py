@@ -62,7 +62,7 @@ def make_slot_of(state: CoachState, index: RatingsIndex | None = None) -> Callab
 
 
 def seed_from_coach_log(coach: dict, baseline_ts: int, entries: list[dict] | None = None,
-                        today: date | None = None) -> CoachState:
+                        today: date | None = None, freq: dict[str, float] | None = None) -> CoachState:
     """Build the initial state: band = meta.band; focus = skill.choose_focus on the log's ratings.
 
     Band/focus windows start at `baseline_ts` (settings.statsSinceTs).
@@ -74,18 +74,18 @@ def seed_from_coach_log(coach: dict, baseline_ts: int, entries: list[dict] | Non
         raise StoreError("lc-coach-log.json has no usable meta.band") from exc
     if len(band) != 2 or band[0] >= band[1]:
         raise StoreError(f"invalid meta.band {band!r}")
-    skills = rate_patterns(entries or [], baseline_ts, band, today or date.today())
-    focus = choose_focus(skills, None, core_patterns(band)).chosen
+    skills = rate_patterns(entries or [], baseline_ts, band, today or date.today(), freq=freq)
+    focus = choose_focus(skills, None, core_patterns(band), freq).chosen
     return CoachState(band=band, band_since_ts=baseline_ts, focus=focus, focus_since_ts=baseline_ts)
 
 
 def load_state(coach_log_path: Path, baseline_ts: int, entries: list[dict] | None = None,
-               today: date | None = None) -> CoachState:
+               today: date | None = None, freq: dict[str, float] | None = None) -> CoachState:
     """Read app_state from lc-coach-log.json, seeding it (in memory) if absent."""
     coach = load_json(coach_log_path)
     if STATE_KEY in coach:
         return CoachState.from_dict(coach[STATE_KEY])
-    return seed_from_coach_log(coach, baseline_ts, entries, today)
+    return seed_from_coach_log(coach, baseline_ts, entries, today, freq)
 
 
 def save_state(coach_log_path: Path, state: CoachState) -> None:
