@@ -24,6 +24,9 @@ LC_DATA_DIR=/path/to/copy ./run.sh   # run against a copy of the data instead of
 **Claude Code CLI:** free-text logging and focus picks shell out to `claude -p` (your subscription, no API key).
 Without the CLI the app still works (form + random picks). Optional: `LC_CLAUDE_MODEL=<model> ./run.sh` to use a cheaper model.
 
+**Topic tags (optional, external):** Progress → *Fetch topic tags* pulls LeetCode tags for problems near your
+band (1 req/s, background, cached in `data/tags_cache.json`). It makes focus picks precise and filters exotic topics.
+
 Open the URL: **Today** → *Start today's batch* → solve → **Log** → **Progress**.
 
 ## Setup & tests
@@ -57,6 +60,7 @@ There is no CD step: this is a local app with no deploy target.
 | 6. API + web UI (`app/main.py`, `app/service.py`, `static/`) | done |
 | 7. Claude CLI integration (`app/llm.py`) | done |
 | 8. AI debrief + recognition library (`llm.debrief`, `app/library.py`) | done |
-| 9. Tags · 10. Readiness | pending |
+| 9. Topic tags, opt-in (`app/tags.py`) | done |
+| 10. Readiness | pending |
 
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).

@@ -100,6 +100,18 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
         """Append a reframe to recognition_library.md — only on explicit user confirmation."""
         return guard(coach.add_reframe, str(body.get("text", "")))
 
+    @app.get("/api/tags/status")
+    def tags_status() -> dict:
+        return guard(coach.tags_status)
+
+    @app.post("/api/tags/fetch")
+    def tags_fetch(body: dict[str, Any] = Body(default={})) -> dict:
+        """Opt-in: fetch LeetCode topic tags in the background (rate-limited). 409 if running."""
+        out = guard(coach.start_tag_fetch, int(body.get("limit", 150)))
+        if not out["started"]:
+            raise HTTPException(409, "a tag fetch is already running")
+        return out
+
     @app.post("/api/import")
     def import_log(doc: dict[str, Any] = Body(...)) -> dict:
         return guard(coach.import_log, doc)

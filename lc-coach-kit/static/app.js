@@ -233,7 +233,31 @@ async function showProgress() {
           h("span", { class: e.solved && !e.wrong && !e.hint && !e.reason ? "ok" : "bad" },
             `${e.date} · ${e.solved ? (e.reason || (e.wrong ? `${e.wrong} wrong` : "clean")) : `miss${e.reason ? " · " + e.reason : ""}`}`)))),
       h("a", { class: "link secondary", href: "#entries" }, "Edit entries")),
+    tagSection(),
   );
+}
+
+// Opt-in LeetCode topic tags (external call) — improves focus picks and filtering.
+function tagSection() {
+  const line = h("p", { class: "small muted" }, "…");
+  const btn = h("button", { onclick: async () => {
+    btn.disabled = true;
+    try { await api("/api/tags/fetch", { method: "POST", body: { limit: 150 } }); poll(); }
+    catch (err) { line.textContent = err.message; btn.disabled = false; }
+  } }, "Fetch topic tags");
+  const describe = (s) => s.running
+    ? `Fetching tags… ${s.done}/${s.total}`
+    : `${s.cached} problems tagged · ${s.uncached_candidates} untagged near your band` +
+      (s.stopped_reason ? ` · ${s.stopped_reason}` : "") + (s.errors ? ` · ${s.errors} errors` : "");
+  async function poll() {
+    const s = await api("/api/tags/status").catch(() => null);
+    if (!s) return;
+    line.textContent = describe(s);
+    btn.disabled = s.running || s.uncached_candidates === 0;
+    if (s.running && document.body.contains(line)) setTimeout(poll, 2000);
+  }
+  poll();
+  return h("section", {}, h("h1", {}, "Topic tags (from LeetCode)"), line, btn);
 }
 
 // ---------- Entries (edit/delete) ----------
