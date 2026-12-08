@@ -56,6 +56,7 @@ There is no CD step: this is a local app with no deploy target.
 | 5. Batch generation (`app/batch.py`) | done |
 | 6. API + web UI (`app/main.py`, `app/service.py`, `static/`) | done |
 | 7. Claude CLI integration (`app/llm.py`) | done |
-| 8. Debrief · 9. Tags · 10. Readiness | pending |
+| 8. AI debrief + recognition library (`llm.debrief`, `app/library.py`) | done |
+| 9. Tags · 10. Readiness | pending |
 
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).
