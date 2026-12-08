@@ -51,6 +51,7 @@ def test_today_with_only_history_holds_and_rates_focus(client):
     assert t["focus"] in CORE_PATTERNS and t["focus_bar"] == 1750
     assert isinstance(t["focus_rating"], int) and t["focus_why"]
     assert t["due_count"] == 1          # the old Happy Students miss is due
+    assert t["goal"] == {"band": [1800, 2000], "to_go": 250}
 
 
 def test_add_entry_fills_defaults_and_schedules_resolve(client, paths):

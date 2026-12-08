@@ -103,8 +103,10 @@ SKILL = SkillConfig()
 class DecisionConfig:
     """Band decisions (decision_rules.md, as amended 2026-12-07).
 
-    RAISE (+band_step): every core pattern is passing for the current band (app/skill.py), with
-       >= band_min_samples live cold entries since the last band change.
+    RAISE (+band_step): >= raise_pass_share of the core patterns (patterns.core_patterns(band))
+       are passing for the current band, NO core pattern is more than raise_max_gap below the bar,
+       and there are >= band_min_samples live cold entries since the last band change
+       (user decision 2026-12-08, was "all core patterns passing").
     LOWER (−band_step): rule C — with >= band_min_samples live cold entries since the last band
        change, the trailing-12 cold-clean rate is < lower_rate. Live data only, so the
        failure-biased history can't push the band down.
@@ -114,6 +116,8 @@ class DecisionConfig:
     band_min_samples: int = 10
     lower_rate: float = 0.35
     band_step: int = 100
+    raise_pass_share: float = 0.85   # share of core patterns that must be passing
+    raise_max_gap: int = 100         # and no core pattern more than this below the bar
 
 
 DECISIONS = DecisionConfig()
@@ -184,3 +188,15 @@ class ReadinessConfig:
 
 
 READINESS = ReadinessConfig()
+
+
+@dataclass(frozen=True)
+class GoalConfig:
+    """Long-term goal (user, 2026-12-08): interview-type problems up to 1800–2000, the hard end
+    of big-tech loops. Reached when the band's top (the passing bar) is >= target_high."""
+
+    target_low: int = 1800
+    target_high: int = 2000
+
+
+GOAL = GoalConfig()

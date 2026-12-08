@@ -142,23 +142,24 @@ class FocusChoice:
     why: str
 
 
-def choose_focus(skills: dict[str, PatternSkill], current: str | None) -> FocusChoice:
-    """Sticky, interview-weighted focus selection over CORE_PATTERNS.
+def choose_focus(skills: dict[str, PatternSkill], current: str | None,
+                 core: list[str] = CORE_PATTERNS) -> FocusChoice:
+    """Sticky, interview-weighted focus selection over `core` (patterns.core_patterns(band)).
 
     - current focus is a core pattern that isn't passing → keep it (upskill until passing)
     - else pick the highest priority (gap × interview weight) non-passing core pattern;
       ties → more interview-frequent, then name
     - every core pattern passing → keep current (the band raise handles moving forward)
     """
-    cur = current if current in CORE_PATTERNS else None
+    cur = current if current in core else None
     if cur and not skills[cur].passing:
         s = skills[cur]
         fail = f", {s.fail_rate:.0%} not clean" if s.fail_rate is not None else ""
         return FocusChoice(cur, cur, False,
                            f"stays the focus until it passes · {s.attempts} attempts{fail}")
-    cands = [skills[p] for p in CORE_PATTERNS if not skills[p].passing]
+    cands = [skills[p] for p in core if not skills[p].passing]
     if not cands:
-        keep = cur or CORE_PATTERNS[0]
+        keep = cur or core[0]
         return FocusChoice(keep, current or "", False, "every core pattern is passing")
     best = max(cands, key=lambda s: (s.priority, PATTERN_FREQUENCY.get(s.pattern, 0), s.pattern))
     why = (f"largest interview-weighted gap: {round(best.gap)} below the bar × "

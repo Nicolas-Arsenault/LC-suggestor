@@ -38,15 +38,20 @@ TAG_TO_PATTERN = {
     "heap-priority-queue": "heap", "line-sweep": "intervals_sweep", "linked-list": "linked_list",
     "tree": "tree_dfs", "binary-tree": "tree_dfs", "binary-search-tree": "tree_dfs", "trie": "tries",
     "graph": "graph_bfs_dfs", "depth-first-search": "graph_bfs_dfs", "breadth-first-search": "graph_bfs_dfs",
-    "shortest-path": "graph_bfs_dfs", "union-find": "union_find", "topological-sort": "topo_sort",
+    "shortest-path": "shortest_path", "union-find": "union_find", "topological-sort": "topo_sort",
     "backtracking": "backtracking", "dynamic-programming": "dp_general", "memoization": "dp_general",
     "bitmask": "dp_bitmask", "greedy": "greedy_exchange", "bit-manipulation": "bit_manipulation",
     "design": "design_lld",
 }
-# interview_class_filter.md DROP: exotic topics (~1% each) and non-algorithm categories.
+# interview_class_filter.md DROP: exotic topics (~1% each) and non-algorithm categories,
+# plus competitive-programming-only techniques that dominate the 1800+ pool but are rarely
+# asked at big tech (user decision 2026-12-08: segment/Fenwick trees and string algorithms out).
 DROP_TAGS = frozenset({
     "game-theory", "brainteaser", "probability-and-statistics", "number-theory", "combinatorics",
     "geometry", "reservoir-sampling", "rejection-sampling", "database", "shell", "concurrency",
+    "segment-tree", "binary-indexed-tree", "string-matching", "rolling-hash", "hash-function",
+    "suffix-array", "strongly-connected-component", "biconnected-component", "eulerian-circuit",
+    "interactive", "randomized",
 })
 # Title fallback for untagged problems: only unambiguous markers (titles like "Grid Game" are KEEP).
 DROP_TITLE = re.compile(r"\b(nim|probability)\b", re.IGNORECASE)

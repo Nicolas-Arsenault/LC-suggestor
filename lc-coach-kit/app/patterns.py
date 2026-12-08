@@ -34,6 +34,7 @@ PATTERNS: dict[str, str] = {
     "tree_dfs": "Trees",
     "tries": "Tries",
     "graph_bfs_dfs": "Graphs BFS/DFS",
+    "shortest_path": "Shortest paths",
     "union_find": "Union-find",
     "topo_sort": "Topological sort",
     "backtracking": "Backtracking",
@@ -58,7 +59,7 @@ PATTERN_FREQUENCY: dict[str, float] = {
     "stack_monotonic": 7, "heap": 6, "sliding_window": 6, "prefix_difference_array": 5,
     "bit_manipulation": 5, "design_lld": 4, "union_find": 3, "backtracking": 3,
     "linked_list": 3, "topo_sort": 2, "tries": 2, "dp_knapsack": 2, "dp_subsequence_LIS": 2,
-    "dp_interval": 1, "dp_bitmask": 1, "other": 0,
+    "dp_interval": 1, "dp_bitmask": 1, "shortest_path": 3, "other": 0,
 }
 
 # Lower-cased free-text topic → pattern key. Covers all 22 topics in the seed log plus
@@ -83,7 +84,7 @@ TOPIC_TO_PATTERN: dict[str, str] = {
     "sweep": "intervals_sweep",
     "intervals": "intervals_sweep",
     "bit manipulation": "bit_manipulation",
-    "floyd warshall": "graph_bfs_dfs",
+    "floyd warshall": "shortest_path",
     "topological sort": "topo_sort",
     "simulation": "other",
     "math / combinatorics": "other",
@@ -102,7 +103,11 @@ TOPIC_TO_PATTERN: dict[str, str] = {
     "graph": "graph_bfs_dfs",
     "bfs": "graph_bfs_dfs",
     "dfs": "graph_bfs_dfs",
-    "dijkstra": "graph_bfs_dfs",
+    "dijkstra": "shortest_path",
+    "shortest path": "shortest_path",
+    "shortest paths": "shortest_path",
+    "0-1 bfs": "shortest_path",
+    "bellman-ford": "shortest_path",
     "union find": "union_find",
     "topo sort": "topo_sort",
     "dp": "dp_general",
@@ -124,6 +129,18 @@ CORE_PATTERNS = [
     "tree_dfs", "tries", "graph_bfs_dfs", "union_find", "topo_sort", "backtracking",
     "dp_general", "greedy_exchange", "bit_manipulation", "design_lld",
 ]
+
+# Interview patterns that only become "core" once the band reaches past 1800 (user goal
+# 2026-12-08: big-tech hard end, 1800–2000, interview-type only). Asked at the hard end of
+# big-tech loops; competitive-only topics (segment trees, string algorithms, …) are instead
+# DROPPED by the interview filter (batch.DROP_TAGS).
+ADVANCED_PATTERNS = ["dp_knapsack", "dp_subsequence_LIS", "dp_interval", "dp_bitmask", "shortest_path"]
+ADVANCED_FROM_BAR = 1850  # band top ≥ this (band contains 1800+ problems) → advanced patterns are core
+
+
+def core_patterns(band: list[int]) -> list[str]:
+    """Core pattern keys for a band: the 19 base patterns, plus ADVANCED_PATTERNS from 1800+."""
+    return CORE_PATTERNS + ADVANCED_PATTERNS if band[1] >= ADVANCED_FROM_BAR else list(CORE_PATTERNS)
 
 # Meta topics mark HOW an attempt was done, not WHAT pattern it drilled — skipped by pattern stats.
 # "Mock" = a timed talk-aloud mock interview (readiness criterion 5).
