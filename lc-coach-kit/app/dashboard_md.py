@@ -17,9 +17,6 @@ from .readiness import Criterion
 from .state import CoachState
 from .stats import RateResult, is_clean, newest_first
 
-STATUS_ORDER = {"weak": 0, "stuck": 0, "acquiring": 1, "todo": 2, "graduated": 3}
-
-
 def _outcome(e: dict) -> str:
     if is_clean(e):
         return "clean"
@@ -37,24 +34,23 @@ def render(today: date, state: CoachState, ev: Evaluation, trailing: RateResult,
         "",
         "## Where you are",
         f"- **Band:** {state.band[0]}–{state.band[1]} · {ev.band.message}",
-        f"- **Focus:** {PATTERNS.get(state.focus, state.focus)} · {ev.focus.message}",
+        f"- **Focus:** {ev.focus.message}",
         f"- **Cold clean-rate (trailing 12, since baseline):** {trailing.clean}/{trailing.total}",
         f"- **Re-solves due:** {len(due)} (queue: {len(queue)})",
         "",
         f"## Big-tech readiness ({sum(c.met for c in readiness)}/{len(readiness)})",
     ]
     lines += [f"- [{'x' if c.met else ' '}] **{c.label}** — {c.value} (target: {c.target})" for c in readiness]
-    lines += ["", "## Pattern status", "| Pattern | Status |", "|---|---|"]
-    pats = sorted((p for p in PATTERNS if p != "other"),
-                  key=lambda p: (STATUS_ORDER.get(state.status(p), 2), PATTERNS[p]))
-    lines += [f"| {PATTERNS[p]} | {state.status(p)} |" for p in pats]
+    lines += ["", f"## Pattern ratings (bar: {state.band[1]})",
+              "| Pattern | Rating | Attempts | Fail % | State |", "|---|---|---|---|---|"]
+    for sk in sorted(ev.skills.values(), key=lambda s: (-s.priority, s.label)):
+        fail = f"{sk.fail_rate:.0%}" if sk.fail_rate is not None else "—"
+        lines.append(f"| {sk.label} | {round(sk.rating)} | {sk.attempts} | {fail} | {sk.state()} |")
     lines += ["", "## Re-solve queue (spaced — do these cold)"]
     lines += [f"{n}. **{i.name}** — due {i.due.isoformat()}, stage {i.stage}, missed {i.misses}×"
               for n, i in enumerate(queue[:10], 1)] or ["_empty_"]
     if len(queue) > 10:
         lines.append(f"_…and {len(queue) - 10} more._")
-    lines += ["", "## Acquisition roadmap"]
-    lines += [f"{n}. {PATTERNS.get(p, p)} — {state.status(p)}" for n, p in enumerate(state.roadmap)]
     if state.band_history or state.focus_history:
         lines += ["", "## Decisions"]
         lines += [f"- band → {h['band'][0]}–{h['band'][1]}: {h['why']}" for h in state.band_history]

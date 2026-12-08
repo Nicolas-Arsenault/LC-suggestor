@@ -21,21 +21,27 @@ COACH = {
 }
 
 
-def test_seed_maps_coach_statuses():
+def test_seed_band_from_meta_and_focus_from_ratings():
     s = st.seed_from_coach_log(COACH, baseline_ts=123)
     assert s.band == [1600, 1750]
-    assert s.pattern_status == {
-        "binary_search_on_answer": "graduated", "two_pointers": "graduated",
-        "intervals_sweep": "acquiring", "prefix_difference_array": "acquiring",
-        "greedy_exchange": "weak", "tries": "todo", "heap": "todo"}
-    assert s.focus == "intervals_sweep"           # first non-graduated roadmap item
     assert s.band_since_ts == s.focus_since_ts == 123
-    assert s.status("dp_bitmask") == "todo"       # unknown → todo
+    # no data: every pattern sits at the prior → the most interview-frequent core pattern leads
+    assert s.focus == "arrays_hashing"
 
 
-def test_seed_focus_skips_graduated():
-    coach = {"meta": {"band": [1, 2]}, "pattern_status": {"intervals_sweep": {"status": "graduated"}}}
-    assert st.seed_from_coach_log(coach, 0).focus == "stack_monotonic"
+def test_seed_focus_uses_the_log():
+    from datetime import date
+    from conftest import make_entry
+    misses = [make_entry(id=f"m{i}", ts=200 + i, date="2026-12-06", topics=["Union-Find"],
+                         solved=False, reason="pattern") for i in range(6)]
+    s = st.seed_from_coach_log(COACH, 0, misses, date(2026, 12, 7))
+    assert s.focus == "union_find"
+
+
+def test_legacy_state_keys_are_dropped_on_load():
+    old = st.seed_from_coach_log(COACH, 0).to_dict()
+    old.update(pattern_status={"heap": "graduated"}, focus_rating_offset=-50, roadmap=["heap"])
+    assert st.CoachState.from_dict(old) == st.seed_from_coach_log(COACH, 0)
 
 
 def test_seed_without_band_fails_closed():
@@ -56,7 +62,7 @@ def test_save_and_load_round_trip_preserves_other_keys(tmp_path):
 
 @pytest.mark.parametrize("bad", [
     {"band": [1750, 1600]},
-    {"pattern_status": {"heap": "great"}},
+    {"band": [1600]},
     {"unknown_field": 1},
 ])
 def test_invalid_state_rejected(bad):
@@ -68,13 +74,15 @@ def test_invalid_state_rejected(bad):
 
 def test_real_coach_log_seeds(tmp_path):
     from app.config import DEFAULT_DATA_DIR
+    from app.patterns import CORE_PATTERNS
+    from app.store import load_log
     src = DEFAULT_DATA_DIR / "lc-coach-log.json"
-    if not src.exists():
+    if not src.exists() or not (DEFAULT_DATA_DIR / "lc-log.json").exists():
         pytest.skip("private data/ files not present")
-    s = st.seed_from_coach_log(json.loads(src.read_text()), 0)
-    assert s.focus == "intervals_sweep"
-    assert s.status("binary_search_on_answer") == "graduated"
-    assert s.status("greedy_exchange") == "weak"
+    log = load_log(DEFAULT_DATA_DIR / "lc-log.json")
+    s = st.seed_from_coach_log(json.loads(src.read_text()), log["settings"].get("statsSinceTs", 0),
+                               log["entries"])
+    assert s.focus in CORE_PATTERNS and len(s.band) == 2
 
 
 def test_make_slot_of_resolves_entry_names_to_served_slugs():

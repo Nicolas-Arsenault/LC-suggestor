@@ -28,12 +28,18 @@ def st(**kw):
     return CoachState(**base)
 
 
+def ev(state, entries, slot_of, today, skills=None):
+    from app.skill import rate_patterns
+    return r.evaluate(state, entries, slot_of, today,
+                      skills if skills is not None else rate_patterns(entries, 0, state.band, today))
+
+
 def by_key(crits):
     return {c.key: c for c in crits}
 
 
 def test_nothing_met_without_data():
-    out = by_key(r.evaluate(st(band=[1600, 1750]), [], lambda e: None, TODAY))
+    out = by_key(ev(st(band=[1600, 1750]), [], lambda e: None, TODAY))
     assert list(out) == ["band", "coverage", "mixed", "leaks", "mocks"]
     assert not any(c.met for c in out.values())
     assert "collecting" in out["mixed"].value and out["mocks"].value == "0/5"
@@ -41,39 +47,42 @@ def test_nothing_met_without_data():
 
 def test_band_criterion_edges():
     eight = [mk(i, **({} if i < 8 else MISS)) for i in range(12)]
-    assert by_key(r.evaluate(st(), eight, lambda e: None, TODAY))["band"].met
+    assert by_key(ev(st(), eight, lambda e: None, TODAY))["band"].met
     seven = [mk(i, **({} if i < 7 else MISS)) for i in range(12)]
-    assert not by_key(r.evaluate(st(), seven, lambda e: None, TODAY))["band"].met
-    assert not by_key(r.evaluate(st(band=[1600, 1750]), eight, lambda e: None, TODAY))["band"].met
+    assert not by_key(ev(st(), seven, lambda e: None, TODAY))["band"].met
+    assert not by_key(ev(st(band=[1600, 1750]), eight, lambda e: None, TODAY))["band"].met
     low_rated = [mk(i, rating=1650) for i in range(12)]          # below 1700 → doesn't count
-    assert not by_key(r.evaluate(st(), low_rated, lambda e: None, TODAY))["band"].met
+    assert not by_key(ev(st(), low_rated, lambda e: None, TODAY))["band"].met
 
 
-def test_coverage_requires_all_core_graduated():
-    all_grad = {p: "graduated" for p in CORE_PATTERNS}
-    assert by_key(r.evaluate(st(pattern_status=all_grad), [], lambda e: None, TODAY))["coverage"].met
-    one_left = dict(all_grad, tries="acquiring")
-    c = by_key(r.evaluate(st(pattern_status=one_left), [], lambda e: None, TODAY))["coverage"]
-    assert not c.met and "Tries" in c.value
+def test_coverage_requires_all_core_passing():
+    from dataclasses import replace
+    from app.skill import rate_patterns
+    base = rate_patterns([], 0, [1700, 1850], TODAY)
+    passing = {p: replace(x, rating=1900, attempts=6, passing=True, gap=0, priority=0) for p, x in base.items()}
+    assert by_key(ev(st(), [], lambda e: None, TODAY, passing))["coverage"].met
+    one_left = dict(passing, tries=replace(base["tries"], rating=1720, attempts=6, gap=130, priority=143))
+    c = by_key(ev(st(), [], lambda e: None, TODAY, one_left))["coverage"]
+    assert not c.met and "Tries 1720" in c.value and c.value.startswith(f"{len(CORE_PATTERNS) - 1}/")
 
 
 def test_mixed_recognition_needs_samples_and_rate():
     entries = [mk(i, **({} if i < 7 else MISS)) for i in range(10)]      # 7/10 = 70%
-    assert by_key(r.evaluate(st(), entries, lambda e: "tail", TODAY))["mixed"].met
-    assert not by_key(r.evaluate(st(), entries[:9], lambda e: "tail", TODAY))["mixed"].met  # 9 < 10
-    assert not by_key(r.evaluate(st(), entries, lambda e: "focus", TODAY))["mixed"].met
+    assert by_key(ev(st(), entries, lambda e: "tail", TODAY))["mixed"].met
+    assert not by_key(ev(st(), entries[:9], lambda e: "tail", TODAY))["mixed"].met  # 9 < 10
+    assert not by_key(ev(st(), entries, lambda e: "focus", TODAY))["mixed"].met
 
 
 def test_leak_share():
     ok = [mk(i) for i in range(8)] + [mk(8, **MISS), mk(9, **MISS)]             # 0 leaks
-    assert by_key(r.evaluate(st(), ok, lambda e: None, TODAY))["leaks"].met
+    assert by_key(ev(st(), ok, lambda e: None, TODAY))["leaks"].met
     leaky = ok[:-1] + [mk(9, solved=False, reason="bugs")]                     # 1/2 = 50%
-    assert not by_key(r.evaluate(st(), leaky, lambda e: None, TODAY))["leaks"].met
+    assert not by_key(ev(st(), leaky, lambda e: None, TODAY))["leaks"].met
 
 
 def test_mocks_count_only_clean_mock_entries():
     entries = [mk(i, topics=["Mock", "Greedy"]) for i in range(5)] + [mk(9, topics=["Mock"], **MISS)]
-    c = by_key(r.evaluate(st(), entries, lambda e: None, TODAY))["mocks"]
+    c = by_key(ev(st(), entries, lambda e: None, TODAY))["mocks"]
     assert c.met and c.value == "5/5"
 
 
@@ -100,7 +109,7 @@ def test_md_regenerated_after_log_and_original_backed_up(paths):
     c.post("/api/entries", json={"name": "Problem 150", "solved": False, "reason": "pattern"})
     text = md.read_text()
     assert text.startswith("# LC Coaching Tracker")
-    for part in ["Band:** 1600–1750", "Big-tech readiness (0/5)", "| Intervals / sweep | acquiring |",
+    for part in ["Band:** 1600–1750", "Big-tech readiness (0/5)", "## Pattern ratings (bar: 1750)",
                  "Re-solve queue", "Problem 150 · miss · pattern"]:
         assert part in text, part
 

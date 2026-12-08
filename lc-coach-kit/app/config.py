@@ -68,34 +68,47 @@ class DataPaths:
 
 
 @dataclass(frozen=True)
-class DecisionConfig:
-    """Thresholds from decision_rules.md sections A–D (edit here to retune behavior).
+class SkillConfig:
+    """Per-pattern skill ratings (app/skill.py) — replaces "graduated" (user decision 2026-12-07).
 
-    A) switch focus: focus_min_attempts cold attempts on the focus pattern with
-       focus_min_unlabeled of them served in the mixed tail; graduate at
-       >= focus_graduate_rate clean AND >= 1 clean unlabeled. Fast-track if the first
-       fast_track_n attempts are all clean. Stuck if after stuck_after attempts the clean
-       rate is < stuck_rate → drop the focus difficulty by stuck_rating_drop.
-    B/C) band: need band_min_samples cold entries since the last band change; raise when
-       >= raise_min_clean of the trailing 12 are cold-clean AND <= raise_max_leaks misses are
-       execution/reading; lower when the trailing clean rate < lower_rate. Move by band_step.
-    focus_override_margin: combined focus rule — a non-roadmap pattern (>=min_attempts) must
-       beat the roadmap pick's weighted fail-rate by this much to take over (our choice, 0.20).
+    A pattern's rating S solves  Σ w·(score − E(S,R)) + prior_weight·(0.5 − E(S,R0)) = 0
+    with E(S,R) = 1/(1+10^((R−S)/400)), R0 = band low.
+    score: clean 1, solved-messy `messy_score`, miss 0.
+    w = recency × (redo_weight for redo/drill) × (history_weight before the stats baseline).
+    passing: rating ≥ band top AND attempts ≥ min_attempts.
+    focus_window: focus problems are served in [focus rating, focus rating + focus_window].
+    near_margin: UI shows "near" when within this many points of the bar.
     """
 
-    focus_min_attempts: int = 5
-    focus_min_unlabeled: int = 2
-    focus_graduate_rate: float = 0.70
-    fast_track_n: int = 3
-    stuck_after: int = 8
-    stuck_rate: float = 0.50
-    stuck_rating_drop: int = 50
+    prior_weight: float = 2.0
+    history_weight: float = 0.5
+    redo_weight: float = 0.5
+    messy_score: float = 0.5
+    min_attempts: int = 5
+    focus_window: int = 100
+    near_margin: int = 100
+    search_lo: float = 600.0
+    search_hi: float = 3600.0
+
+
+SKILL = SkillConfig()
+
+
+@dataclass(frozen=True)
+class DecisionConfig:
+    """Band decisions (decision_rules.md, as amended 2026-12-07).
+
+    RAISE (+band_step): every core pattern is passing for the current band (app/skill.py), with
+       >= band_min_samples live cold entries since the last band change.
+    LOWER (−band_step): rule C — with >= band_min_samples live cold entries since the last band
+       change, the trailing-12 cold-clean rate is < lower_rate. Live data only, so the
+       failure-biased history can't push the band down.
+    Rule A (graduation) and the 8-of-12 raise rule were removed by the user's redesign.
+    """
+
     band_min_samples: int = 10
-    raise_min_clean: int = 8
-    raise_max_leaks: int = 1
     lower_rate: float = 0.35
     band_step: int = 100
-    focus_override_margin: float = 0.20
 
 
 DECISIONS = DecisionConfig()
@@ -122,11 +135,11 @@ class BatchConfig:
 
     size: problems per batch (6 = 4 focus + 2 tail, the ~70/30 split).
     focus_share: fraction of new problems drilling the focus pattern.
-    edge_width: new problems are biased into [band_high - edge_width, band_high]
-        (the "1680–1750 edge" of a 1600–1750 band).
-    edge_bias: probability a non-probe slot draws from the edge window (else full band).
-    probe_width / probes: `probes` slots drawn from the very top [high - probe_width, high]
-        to probe readiness ("include 1–2 at the top of the band").
+    edge_width: picks are biased into the top `edge_width` of their window
+        (the "1680–1750 edge" of a 1600–1750 band; for focus, of the focus window).
+    edge_bias: probability a non-probe slot draws from the edge window (else the full window).
+    probe_width / probes: `probes` TAIL slots drawn from the very top [high - probe_width, high]
+        of the band to probe cross-pattern readiness ("include 1–2 at the top of the band").
     max_resolves: due re-solves surfaced per batch (SPEC routine: 1–2/day), most overdue first.
     """
 
@@ -148,7 +161,7 @@ class ReadinessConfig:
 
     1 band: band low >= ready_band_low, and >= band_clean_min of the trailing 12 cold attempts
       rated >= ready_band_low are cold-clean (8/12 ≈ 65%).
-    2 coverage: every core pattern (patterns.CORE_PATTERNS) graduated.
+    2 coverage: every core pattern (patterns.CORE_PATTERNS) passing (skill.py: rated ≥ band top, ≥ 5 attempts).
     3 mixed recognition: >= mixed_rate cold-clean over tail-served cold attempts in the decision
       window, with at least mixed_min_samples of them (our minimum; SPEC gives none).
     4 leaks: < leak_rate of in-window cold misses are execution/reading, with at least

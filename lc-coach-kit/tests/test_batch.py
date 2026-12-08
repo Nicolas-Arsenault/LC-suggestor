@@ -24,9 +24,12 @@ def st(**kw):
     return CoachState(**base)
 
 
-def gen(state=None, entries=(), due=(), tags=None, coach=None, picker=None, seed=1, idx=IDX, **cfg):
+def gen(state=None, entries=(), due=(), tags=None, coach=None, picker=None, seed=1, idx=IDX,
+        focus_rating=1650, unsettled=None, **cfg):
+    """Default focus_rating 1650 → focus window 1650–1750 (the band's upper part)."""
     return b.generate_batch(state or st(), list(entries), idx, list(due), random.Random(seed),
                             tags=tags, coach=coach, focus_picker=picker,
+                            focus_rating=focus_rating, unsettled=unsettled,
                             cfg=b.BatchConfig(**cfg) if cfg else b.BATCH)
 
 
@@ -130,10 +133,29 @@ def test_picker_failure_degrades_gracefully():
     assert len(new_items(out)) == 6 and any("cli missing" in n for n in out.notes)
 
 
-def test_stuck_offset_lowers_focus_difficulty():
-    out = gen(st(focus_rating_offset=-50), tags={})
+def test_focus_slots_sit_at_the_focus_patterns_own_level():
+    out = gen(focus_rating=1520, tags={})          # weak pattern: below the band
     focus = [i for i in new_items(out) if out.served[i.slug] == "focus"]
-    assert all(1550 <= i.rating <= 1700 for i in focus)
+    tail = [i for i in new_items(out) if out.served[i.slug] == "tail"]
+    assert len(focus) == 4 and all(1520 <= i.rating <= 1620 for i in focus)
+    assert tail and all(1600 <= i.rating <= 1750 for i in tail)
+
+
+def test_probe_is_a_tail_slot_at_the_top_of_the_band():
+    for seed in range(10):
+        out = gen(focus_rating=1500, seed=seed, tags={})
+        assert any(1725 <= i.rating <= 1750 and out.served[i.slug] == "tail" for i in new_items(out))
+
+
+def test_tail_prefers_unsettled_patterns():
+    in_band = [p for p in problems() if 1600 <= p["rating"] <= 1750]
+    tags = {p["slug"]: (["greedy"] if i % 2 else ["heap-priority-queue"]) for i, p in enumerate(in_band)}
+    picks = []
+    for seed in range(60):
+        out = gen(seed=seed, tags=tags, focus_rating=1400, unsettled={"heap"}, state=st(focus="tries"))
+        picks += [tags.get(i.slug, [""])[0] for i in new_items(out) if out.served[i.slug] == "tail"]
+    # heap (6%) ×2 = 13 vs greedy (9%) = 10 → heap drawn more often despite lower frequency
+    assert picks.count("heap-priority-queue") > picks.count("greedy")
 
 
 def test_thin_band_returns_fewer_with_note():

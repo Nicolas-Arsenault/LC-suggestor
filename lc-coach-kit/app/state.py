@@ -1,52 +1,29 @@
-"""Coach state that CANNOT be derived from lc-log.json: band, focus, pattern statuses, roadmap,
-band history, and which batch slot each served problem came from.
+"""Coach state that CANNOT be derived from lc-log.json: band, focus, band/focus history, and
+which batch slot each served problem came from.
 
 Stored in `lc-coach-log.json` under a new top-level key `app_state` (other keys in that file are
-left untouched). On first run it is seeded from that file's existing `meta.band`,
-`pattern_status` and `acquisition_roadmap` (the coach's assessment — user decision 2026-12-07:
-start from the coach's statuses rather than resetting).
+left untouched). On first run it is seeded: band from that file's `meta.band`, focus from the
+pattern skill ratings (app/skill.py) computed on the log.
 
-Status vocabulary (ui_prompt.md chips): graduated · acquiring · weak · stuck · todo.
+Pattern statuses ("graduated", …) and the roadmap were removed by the 2026-12-07 redesign:
+every pattern now has a live rating instead. Older saved states with those keys still load
+(LEGACY_KEYS are dropped).
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from pathlib import Path
-
 from typing import Callable
 
-from .patterns import PATTERNS, RatingsIndex, normalize_slug
+from .patterns import RatingsIndex, normalize_slug
+from .skill import choose_focus, rate_patterns
 from .store import StoreError, load_json, save_json_atomic
 
 STATE_KEY = "app_state"
-STATUSES = ("graduated", "acquiring", "weak", "stuck", "todo")
 SLOTS = ("focus", "tail", "resolve")
-
-# Coach-log free-text statuses → our vocabulary.
-_SEED_STATUS = {
-    "graduated": "graduated",
-    "graduated-maintenance": "graduated",
-    "acquired": "acquiring",       # "graduate via mixed tail" → not yet proven cold
-    "acquiring": "acquiring",
-    "ok": "acquiring",
-    "mostly-good": "acquiring",
-    "mechanics-solid": "acquiring",
-    "weak-next-focus": "weak",
-    "weak-priority": "weak",
-    "recognition-gap": "weak",
-    "to-drill": "todo",
-    "to-practice": "todo",
-}
-
-# acquisition_roadmap in lc-coach-log.json is free text; this is its pattern-key translation:
-# 0 intervals → 1 stack → 2 greedy → 3 DP block (knapsack, LIS, interval, bitmask)
-# → 4 graphs cleanup (topo sort, union-find) → 5 design + tries.
-DEFAULT_ROADMAP = [
-    "intervals_sweep", "stack_monotonic", "greedy_exchange",
-    "dp_knapsack", "dp_subsequence_LIS", "dp_interval", "dp_bitmask",
-    "topo_sort", "union_find", "design_lld", "tries",
-]
+LEGACY_KEYS = frozenset({"pattern_status", "focus_rating_offset", "roadmap"})
 
 
 @dataclass
@@ -55,16 +32,10 @@ class CoachState:
     band_since_ts: int                    # window reset point (last band change / baseline)
     focus: str                            # current focus pattern key
     focus_since_ts: int                   # start of the current focus block
-    focus_rating_offset: int = 0          # stuck guard lowers focus difficulty (e.g. -50)
-    pattern_status: dict[str, str] = field(default_factory=dict)
-    roadmap: list[str] = field(default_factory=lambda: list(DEFAULT_ROADMAP))
     band_history: list[dict] = field(default_factory=list)   # [{ts, band, why}]
     focus_history: list[dict] = field(default_factory=list)  # [{ts, focus, why}]
     served: dict[str, str] = field(default_factory=dict)     # slug → focus|tail|resolve
     last_batch: dict = field(default_factory=dict)            # {date, items (public), notes}
-
-    def status(self, pattern: str) -> str:
-        return self.pattern_status.get(pattern, "todo")
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -73,14 +44,11 @@ class CoachState:
     def from_dict(cls, d: dict) -> "CoachState":
         """Rebuild from JSON; raises StoreError on a malformed state (never guesses)."""
         try:
-            st = cls(**d)
+            st = cls(**{k: v for k, v in d.items() if k not in LEGACY_KEYS})
         except TypeError as exc:
             raise StoreError(f"invalid {STATE_KEY}: {exc}") from exc
         if len(st.band) != 2 or st.band[0] >= st.band[1]:
             raise StoreError(f"invalid band {st.band!r}")
-        bad = {p: s for p, s in st.pattern_status.items() if s not in STATUSES}
-        if bad:
-            raise StoreError(f"invalid pattern statuses {bad}")
         return st
 
 
@@ -93,35 +61,31 @@ def make_slot_of(state: CoachState, index: RatingsIndex | None = None) -> Callab
     return slot_of
 
 
-def seed_from_coach_log(coach: dict, baseline_ts: int) -> CoachState:
-    """Build the initial state from lc-coach-log.json's coach assessment.
+def seed_from_coach_log(coach: dict, baseline_ts: int, entries: list[dict] | None = None,
+                        today: date | None = None) -> CoachState:
+    """Build the initial state: band = meta.band; focus = skill.choose_focus on the log's ratings.
 
-    - band = meta.band
-    - pattern_status mapped via _SEED_STATUS (unknown strings → "todo"; unknown keys ignored)
-    - focus = first non-graduated roadmap item
-    - band/focus windows start at `baseline_ts` (settings.statsSinceTs), so only live entries count
-    Raises StoreError if meta.band is missing.
+    Band/focus windows start at `baseline_ts` (settings.statsSinceTs).
+    Raises StoreError if meta.band is missing or not [low, high].
     """
     try:
         band = [int(x) for x in coach["meta"]["band"]]
     except (KeyError, TypeError, ValueError) as exc:
         raise StoreError("lc-coach-log.json has no usable meta.band") from exc
-    statuses = {}
-    for key, info in (coach.get("pattern_status") or {}).items():
-        if key in PATTERNS:
-            raw = str(info.get("status", "")).strip().lower()
-            statuses[key] = _SEED_STATUS.get(raw, "todo")
-    focus = next((p for p in DEFAULT_ROADMAP if statuses.get(p) != "graduated"), "other")
-    return CoachState(band=band, band_since_ts=baseline_ts, focus=focus,
-                      focus_since_ts=baseline_ts, pattern_status=statuses)
+    if len(band) != 2 or band[0] >= band[1]:
+        raise StoreError(f"invalid meta.band {band!r}")
+    skills = rate_patterns(entries or [], baseline_ts, band, today or date.today())
+    focus = choose_focus(skills, None).chosen
+    return CoachState(band=band, band_since_ts=baseline_ts, focus=focus, focus_since_ts=baseline_ts)
 
 
-def load_state(coach_log_path: Path, baseline_ts: int) -> CoachState:
+def load_state(coach_log_path: Path, baseline_ts: int, entries: list[dict] | None = None,
+               today: date | None = None) -> CoachState:
     """Read app_state from lc-coach-log.json, seeding it (in memory) if absent."""
     coach = load_json(coach_log_path)
     if STATE_KEY in coach:
         return CoachState.from_dict(coach[STATE_KEY])
-    return seed_from_coach_log(coach, baseline_ts)
+    return seed_from_coach_log(coach, baseline_ts, entries, today)
 
 
 def save_state(coach_log_path: Path, state: CoachState) -> None:

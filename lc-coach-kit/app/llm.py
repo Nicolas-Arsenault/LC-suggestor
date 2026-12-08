@@ -108,15 +108,17 @@ def _entry_line(e: dict) -> str:
 
 
 def build_digest(entries: list[dict], live: list[dict], state: CoachState,
-                 due: list[QueueItem], today: date, max_chars: int = DIGEST_MAX_CHARS) -> str:
+                 due: list[QueueItem], today: date, max_chars: int = DIGEST_MAX_CHARS,
+                 skills: dict | None = None) -> str:
     """Bounded summary for any CLI call: band/focus, live per-pattern rates, last 15 entries as
     one-liners, top due re-solves. Hard-capped at max_chars (truncated with a marker)."""
     t: RateResult = trailing_clean_rate(live)
     lines = [f"Band {state.band[0]}-{state.band[1]}; focus {PATTERNS.get(state.focus, state.focus)}; "
              f"trailing cold-clean {t.clean}/{t.total}."]
-    graduated = [PATTERNS[p] for p, s in state.pattern_status.items() if s == "graduated" and p in PATTERNS]
-    weak = [PATTERNS[p] for p, s in state.pattern_status.items() if s in ("weak", "stuck") and p in PATTERNS]
-    lines.append(f"Graduated: {', '.join(graduated) or 'none'}. Weak/stuck: {', '.join(weak) or 'none'}.")
+    if skills:
+        weakest = sorted(skills.values(), key=lambda s: -s.priority)[:8]
+        lines.append(f"Pattern ratings vs bar {state.band[1]} (weakest first): " + "; ".join(
+            f"{s.label} {round(s.rating)} ({s.attempts})" for s in weakest))
     ps = sorted(pattern_stats(live, today).values(), key=lambda s: -(s.weighted_fail_rate or 0))
     if ps:
         lines.append("Live pattern fail-rates: " + "; ".join(

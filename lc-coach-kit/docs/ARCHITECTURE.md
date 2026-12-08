@@ -9,8 +9,9 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/config.py` | `DataPaths` (all file locations rooted at one data dir, so tests use tmp dirs); tunables. |
 | `app/store.py` | Load/validate/save `lc-log.json`; atomic writes; daily backup; merge-import. |
 | `app/patterns.py` | Ratings index, `normalize_slug`, topic → pattern mapping. |
-| `app/state.py` | Coach state that can't be derived from the log (band, focus, statuses, roadmap, histories, served slots), stored in `lc-coach-log.json` → `app_state`. |
-| `app/decisions.py` | decision_rules.md A–D + the combined focus rule; pure `evaluate` and `apply`. |
+| `app/state.py` | Coach state that can't be derived from the log (band, focus, histories, served slots), stored in `lc-coach-log.json` → `app_state`. |
+| `app/skill.py` | Per-pattern skill ratings for the current band + the interview-weighted, sticky focus choice. |
+| `app/decisions.py` | Band raise (all core patterns passing) / lower (rule C) / hold + focus hold/switch; pure `evaluate` and `apply`. |
 | `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted. |
 | `app/batch.py` | Batch generation: band → interview-class filter → 70% focus / 30% tail → due re-solves → no repeats, no labels. |
 | `app/service.py` | `Coach`: the only read-modify-write path (lock → load → validate → save → re-decide → save state). |
@@ -82,41 +83,68 @@ problems for spaced repetition**.
 - The key must be an int when present; `validate_log` rejects anything else.
 - Real log on 2026-12-07: the live file was replaced by a user-supplied merged history (72 entries = the original 62
   + 10 accurate recent entries). This replaced an earlier stop-gap import of 9 entries rebuilt from `lc-coach-log.json`.
-  `statsSinceTs` was set to that moment, so all 72 are history, and the decision rules show
-  "collecting data: 0/N" until new solves are logged. Backups are in `data/backups/` (one per step).
+  `statsSinceTs` was set to that moment, so all 72 are history: they count at half weight in pattern
+  ratings and the queue, but never in the band-lower rule or readiness. Backups are in `data/backups/` (one per step).
 
 ## `state.py`
 - **Storage:** stored in `lc-coach-log.json` under a new `app_state` key. Every other key in that file is preserved,
   and writes are atomic.
-- **Seeding:** when `app_state` is absent, the state is seeded from the coach's assessment in that file. This is a
-  user decision (2026-12-07): start from the coach's statuses instead of resetting them.
-  - band = `meta.band`; band and focus windows start at the stats baseline
-  - statuses map to graduated/acquiring/weak/stuck/todo: `graduated-maintenance`→graduated;
-    `acquired`/`ok`/`mostly-good`/`mechanics-solid`→acquiring; `weak-*`/`recognition-gap`→weak; `to-drill`/`to-practice`→todo
-  - roadmap: the free-text `acquisition_roadmap` translated to keys in `DEFAULT_ROADMAP` (intervals → stack → greedy →
-    DP knapsack/LIS/interval/bitmask → topo sort, union-find → design, tries)
-- **Validation:** a malformed state (bad band, unknown status or field) raises `StoreError`. Nothing is guessed.
+- **Fields:** band, band_since_ts, focus, focus_since_ts, band_history, focus_history, served, last_batch.
+- **Seeding:** when `app_state` is absent: band = `meta.band`; focus = `skill.choose_focus` on ratings computed from
+  the log. Band and focus windows start at the stats baseline. The coach's free-text statuses are no longer used
+  (2026-12-07 redesign: everything is computed from data).
+- **Legacy states:** `pattern_status`, `focus_rating_offset` and `roadmap` (removed fields) are dropped on load,
+  so an `app_state` saved by an older version still loads.
+- **Validation:** a malformed state (bad band, unknown field) raises `StoreError`. Nothing is guessed.
 - **`make_slot_of`:** `served` is keyed by slug. Entries are normalized to their slug before the lookup.
 
+## `skill.py` — pattern ratings (replaces "graduated")
+**Why:** the old rule A marked a pattern `graduated` once and never looked at it again. The app is meant to be
+continuous, so every pattern now has a rating that rises and falls with your results (user decision 2026-12-07).
+
+**Rating.** For each pattern, an Elo-style *performance rating* `S` on the same scale as problem ratings:
+```
+Σ_i w_i·(score_i − E(S, R_i)) + w0·(0.5 − E(S, R0)) = 0        E(S, R) = 1 / (1 + 10^((R − S)/400))
+```
+| Term | Meaning (config: `SkillConfig`) |
+|---|---|
+| `R_i` | the problem's rating (band midpoint if unknown). Misses on hard problems cost less; clean solves of hard problems count more. |
+| `score_i` | clean 1 · solved-messy (wrong subs, hint or a fail tag) 0.5 · miss 0 |
+| `w_i` | recency (28-day half-life) × 0.5 for redo/drill × 0.5 for pre-baseline history |
+| prior | `w0` = 2 pseudo-attempts scoring 0.5 at `R0` = band low: a pattern with little data stays near the floor |
+
+The left side decreases in `S`, so the root is unique; bisection over [600, 3600]. An entry counts for every
+pattern its topics map to (`Mock` is not a pattern).
+- **Passing** = rating ≥ band top **and** ≥ 5 attempts. **Gap** = band top − rating.
+- **UI state:** passing (green) · near = within 100 of the bar (amber) · below (red) · probe = < 5 attempts (grey).
+- **History is included at half weight** (user choice), even though it's failure-biased; recency decay fades it out.
+
+**Focus (interview-optimizing).** Candidates are core patterns (`CORE_PATTERNS`) that aren't passing.
+- **Priority** = gap × interview weight, weight = `1 + min(freq, 20)/20` from `PATTERN_FREQUENCY`
+  (Arrays & hashing 2.0, DP 1.75, graphs 1.6, greedy 1.45, union-find 1.15, tries 1.1).
+  - **Cap at 20%:** Arrays & hashing (53%) is a catch-all tag; uncapped, an *untested* arrays pattern outranked
+    union-find after 6 straight misses.
+  - An under-sampled pattern already above the bar gets priority = 1 × weight, so it still gets probed.
+- **Sticky:** the current focus stays until it passes, so focus doesn't flip-flop after every solve. Then the
+  highest-priority candidate takes over.
+- **Decay:** a passing pattern that slips below the bar becomes a candidate again.
+- **Worked example (real data, 2026-12-07, band 1600–1750):** Intervals/sweep 1496 (3 attempts, 80% fail)
+  → gap 254 × 1.3 = 330, the top priority; then Sliding window 277, Graphs 254, Union-find 246, Greedy 224.
+  Binary search 1697 (near) is last at 77.
+
 ## `decisions.py`
-`evaluate` is pure and returns every triggering number plus a one-line message. `apply` returns a new state and
-records *why* in `band_history` / `focus_history`. Thresholds live in `config.DecisionConfig`.
-- **Band (B/C/D):** uses cold entries since `band_since_ts`, of any rating, misses included. Below 10 →
-  "collecting data: X/10". On the trailing ≤12: **raise** when ≥8 are cold-clean (an absolute count) and ≤1 miss is a
-  leak (bugs→execution, state→reading). **Lower** when clean/trailing < 35%. Otherwise **hold**. A move shifts both ends
-  by 100 and restarts the window, so the next 10 samples come fresh (one change at a time).
-- **Focus (A):** counts cold entries since `focus_since_ts` whose topics map to the focus pattern, oldest first.
-  Rules are checked in this order:
-  1. **fast-track** if the first 3 are clean.
-  2. **stuck** if n ≥ 8 and the clean rate is < 50%. This sets status `stuck` and a −50 focus rating offset, once.
-  3. **collecting** until n ≥ 5 with ≥ 2 unlabeled (served in the mixed tail).
-  4. **graduate** at ≥ 70% clean with ≥ 1 clean unlabeled attempt; otherwise **hold**.
-- **Combined focus rule** (user decision): the default is the earliest non-graduated roadmap item. A rate pick (the
-  highest weighted fail-rate among patterns with ≥5 attempts; ties go to interview frequency in
-  `patterns.PATTERN_FREQUENCY`) overrides it only if the roadmap pick also has ≥5 attempts and the gap is ≥ 0.20.
-  `FocusChoice.why` says which rule won and why.
-- **Real data right now:** everything is history, so the state shows "collecting data: 0/10", focus
-  intervals/sweep is "collecting data: 0/5 cold, 0/2 unlabeled", and the suggestion is "next on roadmap".
+`evaluate(state, entries, baseline_ts, today)` is pure and returns every number used plus a one-line message.
+`apply` returns a new state and records *why* in `band_history` / `focus_history`. Thresholds: `DecisionConfig`.
+- **Raise (+100):** every core pattern is passing **and** ≥ 10 live cold attempts since the last band change.
+  - The second condition stops the same old data from raising the band twice in a row: each band is earned
+    with fresh attempts. After a raise the bar moves up, so most patterns fall below it again: the loop is continuous.
+- **Lower (−100):** rule C, unchanged: ≥ 10 live cold entries since the last band change and the trailing-12
+  cold-clean rate < 35%. Live only, so the failure-biased history can't push the band down.
+- **Hold:** otherwise. Message: `Holding 1600–1750 · 4/19 patterns passing · next: Greedy / exchange 1596`.
+- **Focus:** `hold` while the focus isn't passing; `switch` (with the reason) when it passes.
+- **One band change per evaluation;** the band window restarts on a change.
+- **Removed:** rule A (fast-track / stuck guard / graduate / unlabeled encounters), the 8-of-12 raise, the roadmap
+  and the combined roadmap/rate focus rule.
 
 ## `queue.py`
 `build_queue(entries, index, coach_seed)` is pure. It groups attempts by slug, so name variants and URLs merge,
@@ -147,8 +175,11 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 (slug → focus/tail/resolve, kept server-side).
 - **Shape** (`config.BatchConfig`): 6 new problems = 4 focus + 2 tail, plus up to 2 due re-solves
   (most overdue first) listed on top. New problems are shuffled, so their position doesn't reveal the slot.
-- **Band:** new problems come strictly from `[low, high]`. Focus slots shift by `focus_rating_offset` (the stuck guard).
-  Each pick comes from the edge `[high−70, high]` with probability 0.7, and 1 probe slot comes from `[high−25, high]`.
+- **Difficulty:** focus slots come from the focus pattern's **own level** `[S, S+100]` (`skill.py`), which may sit
+  below the band for a weak pattern (this replaces the stuck guard). Tail slots stay in `[low, high]`, and the 1 probe
+  slot `[high−25, high]` is a tail slot (a cross-pattern readiness check). Each pick comes from the top 70 of its
+  window with probability 0.7.
+- **Tail weighting:** 1 + asked-topic frequency, ×2 for patterns that aren't passing (re-tests decayed or untested ones).
 - **No repeats:** everything attempted (any name variant), everything previously served, plus the coach log's
   `problems` and `still_open_proposed`.
 - **Interview-class filter:** default KEEP. DROP when cached LeetCode tags include an exotic topic (game theory,
@@ -167,15 +198,15 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## API (`app/main.py` → `app/service.py`)
 | Method | Path | Does |
 |---|---|---|
-| GET | `/api/today` | band, decision message, focus and progress, focus suggestion, due count |
-| GET | `/api/progress` | pattern statuses and rates, buckets (live and history), trailing rate, histories, recent 10, queue |
+| GET | `/api/today` | band, decision message, focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, readiness X/5 |
+| GET | `/api/progress` | pattern ratings (`rating`, `attempts`, `fail_rate`, `state`, `priority`; weakest first), `bar`, `focus`, buckets (live and history), trailing rate, histories, recent 10, queue |
 | GET / POST | `/api/batch` | current batch / generate a new one (`?seed=` for determinism). Public items only. |
 | GET / POST | `/api/entries` | list (newest first) / add. The server sets `id`, `ts`, and defaults (`date`=today, cap 30, …); `rating`/`url` come from zerotrac when the name resolves. |
 | PUT / DELETE | `/api/entries/{id}` | edit (editable fields only) / delete. 404 for an unknown id. |
 | POST | `/api/import` | merge an updated `lc-log.json` copy (de-dupe by id, incoming wins). The baseline is kept. |
 
 - **Errors:** `StoreError` → 422 with a message; nothing is written. Unknown fields are rejected.
-- **After every add/edit/delete/import:** decisions are re-evaluated on live entries, then fired decisions are
+- **After every add/edit/delete/import:** decisions are re-evaluated (ratings over the whole log, band-lower on live entries), then fired decisions are
   applied and saved to `app_state` with their reason. The response carries the band/focus messages and, for a
   non-clean entry, the scheduled re-solve date.
 - **Startup:** fails fast on a broken log. Makes a daily backup of `lc-log.json` and `lc-coach-log.json`.
@@ -184,12 +215,12 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## UI (`static/`)
 Follows ui_prompt.md: one 640px column, system font, light/dark via `prefers-color-scheme`, and color used only for
 status. Each screen has one primary action.
-- **Today:** band and decision line, focus and progress, due count, then **Start today's batch**.
+- **Today:** band and decision line, focus with `rating → bar` and why it was chosen, due count, then **Start today's batch**.
 - **Batch:** title · rating · LeetCode link. A re-solve marker is the only label. An "attempted" checkbox is kept in
   localStorage, and a **Log** link prefills the Log form (kind `redo` for re-solves).
 - **Log:** the structured form, primary action **Save**. M7 adds the free-text box on top.
 - **Progress:** read-only.
-  - status chips
+  - pattern rating chips (`label · rating`, colored by state, focus outlined), weakest for interviews first
   - weakness buckets (live, or history when there are no live entries yet)
   - trailing rate, band history, the first 10 of the queue, recent 10
   - a link to **Entries** (edit/delete)
@@ -205,7 +236,7 @@ status. Each screen has one primary action.
   - **Not `--bare`:** it disables OAuth/keychain auth, i.e. the subscription.
 - **Env:** `LC_CLAUDE_BIN` (default `claude`), `LC_CLAUDE_MODEL` (default: the CLI's default model; set a cheaper
   model to cut cost), `LC_CLAUDE_TIMEOUT` (default 120s).
-- **Bounded context:** `build_digest` sends band/focus, graduated/weak patterns, live fail-rates, the last 15
+- **Bounded context:** `build_digest` sends band/focus, the 8 weakest pattern ratings vs the bar, live fail-rates, the last 15
   attempts as one-liners and the top 5 due re-solves, hard-capped at 4,000 chars (~1.8k on the real log).
   Tasks add only their own inputs: the user's text, or ≤40 candidate titles plus the filter rubric.
 - **Free-text logging:** `POST /api/parse-log {text, prefill}` returns a **draft** and never saves.
@@ -265,7 +296,7 @@ Only live entries count. Thresholds are in `config.ReadinessConfig`.
 | # | Criterion | Met when |
 |---|---|---|
 | 1 | Band | band low ≥ 1700 **and** ≥ 8 of the trailing 12 cold attempts rated ≥ 1700 are cold-clean |
-| 2 | Coverage | every pattern in `patterns.CORE_PATTERNS` (19 keys, the library's checklist) is `graduated` |
+| 2 | Coverage | every pattern in `patterns.CORE_PATTERNS` (19 keys, the library's checklist) is passing (rated ≥ band top, ≥ 5 attempts) |
 | 3 | Mixed recognition | ≥ 70% cold-clean over mixed-tail cold attempts in the window, with **≥ 10** of them |
 | 4 | Leaks | < 15% of in-window cold misses are execution/reading, with **≥ 10** cold attempts in the window |
 | 5 | Mocks | ≥ 5 clean entries with the `Mock` topic (the Log form's "Timed mock" checkbox) |
@@ -277,8 +308,8 @@ Only live entries count. Thresholds are in `config.ReadinessConfig`.
 
 ## Markdown mirror (`dashboard_md.py`)
 `data/lc-coach-log.md` is regenerated after every log, edit, delete, import or batch.
-- **Contents:** where you are, the readiness checklist, the pattern table (weak first), the first 10 of the
-  queue, the roadmap, decision history and recent attempts.
+- **Contents:** where you are, the readiness checklist, the pattern ratings table (rating, attempts,
+  fail %, state; weakest for interviews first), the first 10 of the queue, decision history and recent attempts.
 - **Your original text:** the coach's hand-written version is kept by the startup backup
   (`backups/lc-coach-log.<date>.md`). `ensure_backup` now keeps each file's own extension.
 - **Writes:** atomic.
@@ -286,7 +317,7 @@ Only live entries count. Thresholds are in `config.ReadinessConfig`.
 ## `lc-coach-log.json` as a cache
 The app's live state is `app_state`. The coach's original keys (`pattern_status`, `resolve_queue`, `problems`,
 `still_open_proposed`, …) are kept unchanged.
-- They're used as **seed and exclusion inputs**: statuses seed the state once, `resolve_queue` items fill gaps
+- They're used as **seed and exclusion inputs**: `meta.band` seeds the band once, `resolve_queue` items fill gaps
   in the log-derived queue, and `problems`/`still_open_proposed` are never served.
 - They're not rewritten, so the original assessment stays intact. If they disagree with the log,
   `lc-log.json` wins.

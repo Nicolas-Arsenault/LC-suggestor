@@ -61,6 +61,7 @@ All 10 milestones are built:
 8. debrief
 9. topic tags
 10. readiness + markdown mirror
+11. pattern ratings (replace "graduated": continuous, interview-weighted focus)
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.
@@ -68,9 +69,18 @@ All 10 milestones are built:
 3. **Log** from a batch row. Describe it in plain words (the CLI fills the form) or *enter manually*, then **Save**.
    On a miss the re-solve is scheduled (3d → 7d → 16d).
 4. Stuck? **Debrief**: paste your code and where you got stuck. Optionally add the new reframe to your library.
-5. **Progress**: readiness checklist, pattern statuses, weaknesses, queue, entries (edit/delete),
+5. **Progress**: readiness checklist, pattern ratings, weaknesses, queue, entries (edit/delete),
    and topic tags (optional fetch).
-Band and focus decisions are applied automatically once there is enough data, and the reason is always shown.
+
+**How focus and band move.** Every pattern has a rating on the problem-rating scale, from your results
+(harder problems and recent attempts count more; old pre-app history counts half). A pattern *passes* the band
+when it's rated at the band's top with ≥ 5 attempts.
+- Focus = the pattern where improving pays off most in interviews (gap to the bar × how often it's asked).
+  It stays until it passes; focus problems are served at that pattern's own level.
+- Patterns can slip below the bar again and come back into focus. Nothing is ever "done".
+- When every core pattern passes (and you've done 10 cold problems at this band), the band rises by 100.
+  It drops by 100 if fewer than 35% of your last 12 cold attempts are clean.
+Decisions apply automatically and always show why.
 Tick **Timed mock** when logging a mock interview.
 
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).
