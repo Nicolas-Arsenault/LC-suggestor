@@ -10,6 +10,9 @@ Definitions (decision_rules.md)
 - fail        = a cold attempt that is NOT cold-clean (so fail-rate = 1 − clean-rate;
                 a solved-but-messy cold attempt counts as a fail for weakness purposes)
 
+Baseline: callers pass `live_entries(log)` to the rate/decision functions, never the raw
+entry list. Entries before `settings.statsSinceTs` are history only (see store.STATS_SINCE_KEY).
+
 Design choice: weakness rates use COLD entries only. Redo/drill attempts re-practice known
 problems and would distort how well a pattern is recognized cold. They still feed the
 re-solve queue (milestone 4) and the bucket counts here.
@@ -23,6 +26,7 @@ from datetime import date, timedelta
 
 from .config import STATS, StatsConfig
 from .patterns import patterns_for_entry
+from .store import STATS_SINCE_KEY
 
 COLD_KINDS = frozenset({"core", "stretch"})
 
@@ -34,6 +38,26 @@ REASON_TO_BUCKET = {
     "slow": "complexity",
 }
 UNTAGGED_BUCKET = "untagged"  # not clean but reason == "" (e.g. wrong>0 or hint, no tag given)
+
+
+def split_by_baseline(log: dict) -> tuple[list[dict], list[dict]]:
+    """Split a log into (history, live) at settings.statsSinceTs.
+
+    history = ts < baseline → re-solve queue + no-repeats only.
+    live    = ts >= baseline → stats and decisions.
+    No baseline set → everything is live (history is empty).
+    """
+    since = log["settings"].get(STATS_SINCE_KEY)
+    if since is None:
+        return [], list(log["entries"])
+    history = [e for e in log["entries"] if e["ts"] < since]
+    live = [e for e in log["entries"] if e["ts"] >= since]
+    return history, live
+
+
+def live_entries(log: dict) -> list[dict]:
+    """Entries that count toward stats/decisions (on or after the baseline)."""
+    return split_by_baseline(log)[1]
 
 
 def is_cold(entry: dict) -> bool:

@@ -9,7 +9,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/config.py` | `DataPaths` (all file locations rooted at one data dir, so tests use tmp dirs); tunables. |
 | `app/store.py` | Load/validate/save `lc-log.json`; atomic writes; daily backup; merge-import. |
 | `app/patterns.py` | Ratings index, `normalize_slug`, topic → pattern mapping. |
-| `app/stats.py` | Pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
+| `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
 - **Schema validation** (`validate_entry`/`validate_log`): exact 15-key set, `kind` ∈ core/stretch/redo/drill,
@@ -59,10 +59,20 @@ All functions are pure (entries + `today` in, plain data out); thresholds live i
 - **Half-life 28 days:** decision_rules.md only says "recent attempts weigh more", so this value is our choice.
   Tune it in `StatsConfig`.
 
-### Known data gap
-10 problems logged in `lc-coach-log.json` `problems` (2026-11-25 → 12-07, 6 of them clean) have no matching
-entry in `lc-log.json`, so stats computed from `lc-log.json` alone undercount recent clean solves.
-How to reconcile this is an open question for the user.
+### Baseline: history vs live (`settings.statsSinceTs`)
+The pre-app log mostly recorded **failures**: clean solves weren't logged, because the log existed for spaced
+repetition. Its rates are therefore not representative. The user chose to **start stats fresh while keeping those
+problems for spaced repetition**.
+- `settings.statsSinceTs` is optional, in epoch ms. It's a settings key, and the entry schema is unchanged.
+  Entries with `ts < statsSinceTs` are **history**. Entries with `ts >= statsSinceTs` are **live**.
+- History feeds the re-solve queue (milestone 4) and no-repeats only. Stats and decisions use
+  `stats.live_entries(log)` only. With no key set, everything is live.
+- The key must be an int when present; `validate_log` rejects anything else.
+- Set on 2026-12-07 for the real log. All 71 existing entries are now history, and the decision rules will show
+  "collecting data: 0/N" until new solves are logged.
+- Before this, 9 problems that existed only in `lc-coach-log.json` were imported into `lc-log.json` (ids
+  `import-<slug>`, user-approved). Backups: `data/backups/lc-log.2026-12-07.json` (before the import) and
+  `…pre-baseline.json` (before the baseline was set).
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy

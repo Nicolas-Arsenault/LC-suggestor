@@ -149,3 +149,41 @@ def test_real_data_stats_are_sane(real_data_dir):
     assert ps["greedy_exchange"].attempts >= 5
     for s in ps.values():
         assert s.weighted_fail_rate is None or 0 <= s.weighted_fail_rate <= 1
+
+
+# --- baseline (history vs live) ---
+
+def _log_with(entries, since=None):
+    from conftest import make_log
+    log = make_log(entries)
+    if since is not None:
+        log["settings"]["statsSinceTs"] = since
+    return log
+
+
+def test_no_baseline_means_everything_is_live():
+    log = _log_with([e(0), e(1)])
+    assert stats.split_by_baseline(log) == ([], log["entries"])
+
+
+def test_baseline_splits_history_and_live_inclusive():
+    a = make_entry(id="a", ts=100)
+    b = make_entry(id="b", ts=200)  # exactly at the baseline → live
+    c = make_entry(id="c", ts=300)
+    history, live = stats.split_by_baseline(_log_with([a, b, c], since=200))
+    assert [x["id"] for x in history] == ["a"]
+    assert [x["id"] for x in live] == ["b", "c"]
+
+
+def test_failures_only_history_does_not_drag_rates():
+    old_misses = [make_entry(id=f"m{i}", ts=i, **MISS) for i in range(10)]
+    new_clean = [make_entry(id="n1", ts=1000)]
+    log = _log_with(old_misses + new_clean, since=500)
+    r = stats.trailing_clean_rate(stats.live_entries(log))
+    assert (r.clean, r.total) == (1, 1)
+
+
+@pytest.mark.parametrize("bad", ["2026-12-07", 1.5, True])
+def test_baseline_must_be_int_ms(bad):
+    with pytest.raises(store.StoreError, match="statsSinceTs"):
+        store.validate_log(_log_with([e(0)], since=bad))

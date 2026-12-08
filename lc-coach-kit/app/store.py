@@ -30,6 +30,11 @@ ENTRY_KEYS = frozenset(
 VALID_KINDS = frozenset({"core", "stretch", "redo", "drill"})
 VALID_REASONS = frozenset({"", "bugs", "pattern", "state", "slow"})
 
+# Optional settings key (epoch ms). Entries with ts < this are HISTORY: they feed the re-solve
+# queue and no-repeats but not stats/decisions. Added because the pre-app log recorded mostly
+# failures (clean solves weren't logged), so its rates aren't representative. Absent → no baseline.
+STATS_SINCE_KEY = "statsSinceTs"
+
 
 class StoreError(Exception):
     """Raised when a data file is missing, unparsable, or violates the schema."""
@@ -111,6 +116,9 @@ def validate_log(log: Any) -> None:
         raise StoreError(f"unsupported lc-log.json version {log.get('version')!r} (expected 1)")
     if not isinstance(log.get("settings"), dict):
         raise StoreError("lc-log.json must have a 'settings' object")
+    since = log["settings"].get(STATS_SINCE_KEY)
+    if since is not None and (isinstance(since, bool) or not isinstance(since, int)):
+        raise StoreError(f"settings.{STATS_SINCE_KEY} must be an epoch-ms int or absent")
     seen: set[str] = set()
     for entry in log["entries"]:
         validate_entry(entry)
