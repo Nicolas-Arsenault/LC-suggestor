@@ -174,7 +174,6 @@ class Coach:
             "focus_why": ev.choice.why,
             "due_count": len(due),
             "has_batch": bool(state.last_batch.get("items")),
-            "momentum": stats.momentum(log["entries"], self.today()).__dict__,
             "readiness_met": sum(c.met for c in ready),
             "readiness_total": len(ready),
         }

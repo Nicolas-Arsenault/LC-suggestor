@@ -83,7 +83,7 @@ All 10 milestones are built:
 9. topic tags
 10. readiness + markdown mirror
 11. pattern ratings (replace "graduated": continuous, interview-weighted focus)
-12. one-command setup, logo, streak & motivation on Today
+12. one-command setup + logo
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.

@@ -335,16 +335,8 @@ one command. It creates **only missing** files and never overwrites:
 - **Failure:** a failed download, or one with < 500 problems, stops `run.sh` with a clear message and writes no
   ratings file. Rerun when online.
 
-## Motivation (Today screen)
-- **Streak and week:** `stats.momentum(entries, today)` → `streak_days` (consecutive days with ≥ 1 logged attempt;
-  counts back from yesterday until you log today), `week_total` / `week_clean` (last 7 days). It counts any kind of
-  attempt, history included: showing up is what counts. Exposed as `momentum` on `GET /api/today`.
-- **Focus progress bar:** the focus rating on a 300-point scale ending at the bar, plus "N points to pass".
-- **Daily line:** one short coaching line per day (written for this app; `MANTRAS` in `static/app.js`).
-- **After logging:** a clean solve gets a short cheer and a gentle pop animation (disabled under
-  `prefers-reduced-motion`). A miss gets an encouraging line plus the re-solve date. A band raise or focus switch
-  is called out.
-- **Logo:** `static/logo.svg` (a rising step line toward a target dot), used as the nav brand and the favicon.
+## Logo
+`static/logo.svg` (a rising step line toward a target dot) is used as the nav brand and the favicon.
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy
