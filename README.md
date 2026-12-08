@@ -36,6 +36,7 @@ There is no CD step: this is a local app with no deploy target.
 | Milestone | State |
 |---|---|
 | 1. Storage + import (`app/store.py`, `app/patterns.py`) | done |
-| 2. Stats · 3. Decisions · 4. Re-solve queue · 5. Batch · 6. API+UI · 7. CLI · 8. Debrief · 9. Tags · 10. Readiness | pending |
+| 2. Stats (`app/stats.py`) | done |
+| 3. Decisions · 4. Re-solve queue · 5. Batch · 6. API+UI · 7. CLI · 8. Debrief · 9. Tags · 10. Readiness | pending |
 
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).

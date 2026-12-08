@@ -9,6 +9,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/config.py` | `DataPaths` (all file locations rooted at one data dir, so tests use tmp dirs); tunables. |
 | `app/store.py` | Load/validate/save `lc-log.json`; atomic writes; daily backup; merge-import. |
 | `app/patterns.py` | Ratings index, `normalize_slug`, topic → pattern mapping. |
+| `app/stats.py` | Pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
 - **Schema validation** (`validate_entry`/`validate_log`): exact 15-key set, `kind` ∈ core/stretch/redo/drill,
@@ -38,6 +39,30 @@ Trade-off: a local edit made after the copy was exported is overwritten by the o
     binary_search_on_answer; `Floyd Warshall` → graph_bfs_dfs; `Simulation`, `Math / combinatorics` → other.
   - **Limitation:** the seed log tags tree problems `Graph BFS/DFS`, so they count as `graph_bfs_dfs`.
     Use the `Tree` topic going forward to separate them.
+
+## `stats.py`
+All functions are pure (entries + `today` in, plain data out); thresholds live in `config.StatsConfig`.
+- **cold** = kind core/stretch. **cold-clean** = cold ∧ solved ∧ wrong==0 ∧ ¬hint ∧ reason=="".
+  A **fail** = a cold attempt that isn't cold-clean, so solved-but-messy counts as a fail.
+- **Decision window:** cold entries from the last 56 days OR the last 40 cold entries, whichever covers more.
+- **Trailing rate:** cold-clean over the newest 12 cold entries. Returns `clean/total`, and `rate=None` when
+  there is no data, so the UI can show "X/N".
+- **Pattern weakness:** recency-weighted fail RATE, `Σw·fail / Σw` with `w = 0.5^(age/28d)`. An entry counts
+  once per distinct pattern. `needs_probe` is set when there are fewer than 5 in-window attempts.
+- **Buckets:** `reason` maps to bugs→execution, pattern→recognition, state→reading, slow→complexity, over all
+  non-clean entries of any kind. A non-clean entry with an empty reason → `untagged`. Optionally recency-weighted.
+- **Per-topic clean-rate:** cold entries only, keyed by the raw topic string.
+
+### Decisions
+- **Cold-only weakness:** redo/drill entries are excluded from weakness rates (they re-practice known problems).
+  They still count toward buckets and, from milestone 4, the re-solve queue.
+- **Half-life 28 days:** decision_rules.md only says "recent attempts weigh more", so this value is our choice.
+  Tune it in `StatsConfig`.
+
+### Known data gap
+10 problems logged in `lc-coach-log.json` `problems` (2026-11-25 → 12-07, 6 of them clean) have no matching
+entry in `lc-log.json`, so stats computed from `lc-log.json` alone undercount recent clean solves.
+How to reconcile this is an open question for the user.
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy
