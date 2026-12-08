@@ -79,11 +79,12 @@ class BatchItem:
     rating: int | None
     url: str
     resolve: bool = False
+    estimated: bool = False   # rating is an estimate (estimate.py) → the UI shows "~"
 
     def public(self) -> dict:
         """What the UI may show: title · rating · link (+ re-solve marker). Never a topic."""
         return {"slug": self.slug, "title": self.title, "rating": self.rating,
-                "url": self.url, "resolve": self.resolve}
+                "url": self.url, "resolve": self.resolve, "estimated": self.estimated}
 
 
 @dataclass
@@ -137,6 +138,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                    coach: dict | None = None, focus_picker: FocusPicker | None = None,
                    focus_rating: float | None = None, unsettled: set[str] | None = None,
                    heat: Heat | None = None, freq: dict[str, float] | None = None,
+                   premium: set[str] | None = None,
                    cfg: BatchConfig = BATCH, kcfg: SkillConfig = SKILL, hcfg: HeatConfig = HEAT) -> Batch:
     """Compose one batch. Raises nothing for thin data: it returns fewer items plus a note.
 
@@ -145,6 +147,9 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     - Tail slots stay in the band. The single probe (top of the band) is a tail slot: it checks
       band readiness across patterns. Tail weight = 1 + asked-topic frequency, ×2 when a tagged
       pattern is in `unsettled` (not passing / too few attempts), to re-test decayed or unknown ones.
+
+    Estimated ratings (estimate.py) are in `index` flagged "estimated" and are served like rated
+    ones. `premium` = premium-only slugs, skipped unless BatchConfig.serve_premium.
 
     Big-tech heat (heat.py, optional): every focus and tail draw is weighted × heat.boost(slug), so
     at the same rating a problem big tech asked often and recently is preferred. The dataset's
@@ -168,8 +173,10 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     f_lo = round(focus_rating) if focus_rating is not None else low
     f_hi = f_lo + kcfg.focus_window
 
+    skip_premium = set() if cfg.serve_premium else (premium or set())
     pool = [x for x in index.by_slug.values()
-            if x["slug"] not in excluded and is_interview_class(x["slug"], x["title"], tags)]
+            if x["slug"] not in excluded and x["slug"] not in skip_premium
+            and is_interview_class(x["slug"], x["title"], tags)]
     band_pool = [x for x in pool if low <= x["rating"] <= high]
     focus_pool = [x for x in pool if f_lo <= x["rating"] <= f_hi]
 
@@ -223,8 +230,8 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
         remaining -= min(len(picked), remaining)
     if remaining:
         remaining -= edge_first(focus_pool, f_lo, f_hi, remaining, "focus", hot)
-        notes.append(f"not enough tagged focus problems — some focus slots are untagged picks in "
-                     f"{f_lo}–{f_hi} (topic tags are still being fetched in the background)")
+        notes.append(f"not enough problems tagged with the focus pattern in {f_lo}–{f_hi}: some focus "
+                     f"slots are untagged picks (some patterns, like intervals, have no LeetCode tag)")
 
     # --- mixed tail: in the band, weighted toward asked-topic frequency and unsettled patterns ---
     def tail_weight(c: dict) -> float:
@@ -245,7 +252,8 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     rng.shuffle(chosen)
     items = [BatchItem(i.slug, i.name, i.rating, i.url, resolve=True) for i in due[: cfg.max_resolves]]
     items += [BatchItem(c["slug"], c["title"], round(c["rating"]),
-                        f"https://leetcode.com/problems/{c['slug']}/") for c, _ in chosen]
+                        f"https://leetcode.com/problems/{c['slug']}/", estimated=bool(c.get("estimated")))
+              for c, _ in chosen]
     served = {i.slug: "resolve" for i in items if i.resolve}
     served.update({c["slug"]: slot for c, slot in chosen})
     return Batch(items, served, focus, n_focus, focus_tagged, notes)

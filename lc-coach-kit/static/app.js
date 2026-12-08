@@ -85,12 +85,13 @@ async function showBatch() {
     const li = h("li", { class: it.done ? "done" : "" });
     const logLink = h("a", { class: "link", href: "#log", onclick: () => {
       sessionStorage.setItem("lc-prefill", JSON.stringify({
-        name: it.title, url: it.url, rating: it.rating, kind: it.resolve ? "redo" : "core" }));
+        // the log stores real ratings only; pattern ratings look estimates up server-side
+        name: it.title, url: it.url, rating: it.estimated ? null : it.rating, kind: it.resolve ? "redo" : "core" }));
     } }, "Log");
     li.append(
       h("div", { class: "title" }, it.title),
       h("div", { class: "meta" },
-        h("span", { class: "muted" }, it.rating ?? "unrated"),
+        h("span", { class: "muted", title: it.estimated ? "estimated rating" : "" }, it.rating === null ? "unrated" : `${it.estimated ? "~" : ""}${it.rating}`),
         it.resolve ? h("span", { class: "muted" }, "re-solve") : null,
         h("a", { class: "link", href: it.url, target: "_blank", rel: "noopener" }, "Open on LeetCode"),
         it.done ? h("span", { class: "muted" }, "✓ logged") : logLink),
@@ -230,6 +231,9 @@ async function showProgress() {
       h("p", { class: "muted small" }, p.heat.available
         ? `Weighted by what big tech asked recently: ${p.heat.problems} problems, data from ${p.heat.fetched}.`
         : "Weighted by built-in topic frequencies (big-tech data not downloaded yet: it refreshes on ./run.sh)."),
+      h("p", { class: "muted small" }, p.ratings.estimated
+        ? `${p.ratings.rated} contest-rated problems + ${p.ratings.estimated} big-tech problems with an estimated rating (~), ${p.ratings.refined} refined by Claude${p.ratings.refining.running ? ` · refining ${p.ratings.refining.done}/${p.ratings.refining.total}…` : ""}${p.ratings.refining.stopped_reason ? ` · ${p.ratings.refining.stopped_reason}` : ""}.`
+        : `${p.ratings.rated} contest-rated problems (unrated classics need the LeetCode problem list: it downloads on ./run.sh).`),
       h("div", { class: "chips" }, p.patterns.map((x) =>
         h("span", { class: `chip ${x.state}${x.pattern === p.focus ? " focus" : ""}`,
                     title: `${x.attempts} attempts · fail ${pct(x.fail_rate)} · ${x.state}` },

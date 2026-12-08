@@ -76,6 +76,16 @@ class DataPaths:
         """Big-tech company-frequency dataset (app/heat.py), downloaded by bootstrap; git-ignored."""
         return self.data_dir / "company_freq.json"
 
+    @property
+    def catalog(self) -> Path:
+        """LeetCode problem list (app/catalog.py): difficulty, acceptance, premium, tags; git-ignored."""
+        return self.data_dir / "lc_catalog.json"
+
+    @property
+    def estimates(self) -> Path:
+        """Estimated ratings for unrated hot problems (app/estimate.py); git-ignored."""
+        return self.data_dir / "estimated_ratings.json"
+
 
 @dataclass(frozen=True)
 class SkillConfig:
@@ -164,6 +174,7 @@ class BatchConfig:
     probe_width: int = 25
     probes: int = 1
     max_resolves: int = 2
+    serve_premium: bool = True   # user has LeetCode Premium (2026-12-08); False skips premium-only problems
 
 
 BATCH = BatchConfig()
@@ -233,6 +244,35 @@ class HeatConfig:
 
 
 HEAT = HeatConfig()
+
+
+@dataclass(frozen=True)
+class EstimateConfig:
+    """Estimated ratings for unrated hot problems (app/estimate.py, user decision 2026-12-08).
+
+    - difficulties: which LeetCode difficulties get an estimate (EASY sits below the goal range).
+    - Only problems big tech asked (heat > 0) and without a zerotrac rating are estimated.
+    - Data estimate: per difficulty, rating = a + b·logit(acceptance), fit on the zerotrac-rated
+      problems. Mean error ≈ ±175 (MEDIUM) / ±205 (HARD) on 2026-12-08 data, and classics (#1–745)
+      are extrapolated (the first real CLI run put most classics 100–400 BELOW the data estimate),
+      so it's only the starting point.
+    - CLI refinement: cli_chunk problems per Claude CLI call, with anchors known ratings for
+      calibration; the answer is clamped to data ± cli_max_shift and to [rating_min, rating_max].
+      cli_max_errors consecutive failed calls stop the background job.
+    - skill_weight: an attempt on a problem with an estimated rating counts × this in pattern
+      ratings (the outcome is real, its difficulty is uncertain).
+    """
+    difficulties: tuple[str, ...] = ("MEDIUM", "HARD")
+    cli_chunk: int = 25
+    anchors: int = 16
+    cli_max_shift: int = 400
+    cli_max_errors: int = 3
+    rating_min: int = 800
+    rating_max: int = 3200
+    skill_weight: float = 0.75
+
+
+ESTIMATE = EstimateConfig()
 
 
 @dataclass(frozen=True)

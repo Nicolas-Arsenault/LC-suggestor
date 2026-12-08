@@ -22,7 +22,9 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import date
 
-from .config import SKILL, SkillConfig
+from typing import Callable
+
+from .config import ESTIMATE, SKILL, SkillConfig
 from .patterns import CORE_PATTERNS, PATTERN_FREQUENCY, PATTERNS, patterns_for_entry
 from .stats import is_clean, recency_weight
 
@@ -103,11 +105,14 @@ def interview_weight(pattern: str, freq: Freq | None = None) -> float:
 
 
 def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today: date,
-                  cfg: SkillConfig = SKILL, freq: Freq | None = None) -> dict[str, PatternSkill]:
+                  cfg: SkillConfig = SKILL, freq: Freq | None = None,
+                  estimated: Callable[[dict], float | None] | None = None) -> dict[str, PatternSkill]:
     """Rate every pattern (all keys except "other") for `band`. Pure.
 
     Entries before `baseline_ts` count with history_weight; redo/drill with redo_weight.
     Patterns with no attempts get the prior rating (band low) and are never passing.
+    An entry without a rating uses `estimated(entry)` when it gives one (estimate.py), weighted
+    × EstimateConfig.skill_weight; otherwise the band midpoint, as before.
     """
     low, high = band
     mid = (low + high) / 2
@@ -119,7 +124,13 @@ def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today:
             w *= cfg.redo_weight
         if e["ts"] < baseline_ts:
             w *= cfg.history_weight
-        r = e["rating"] if e["rating"] is not None else mid
+        r = e["rating"]
+        if r is None:
+            est = estimated(e) if estimated else None
+            if est is not None:
+                r, w = est, w * ESTIMATE.skill_weight
+            else:
+                r = mid
         sc = outcome_score(e, cfg)
         for p in patterns_for_entry(e):
             if p in samples:

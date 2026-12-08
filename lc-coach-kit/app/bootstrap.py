@@ -6,9 +6,11 @@ Creates only MISSING files in the data dir — it never overwrites anything:
 - zerotrac_ratings.json ← downloaded once from the public zerotrac/leetcode_problem_rating dataset
                           and converted to [{rating, title, slug}]
 
-`main` then refreshes data/company_freq.json (big-tech company frequencies, app/heat.py) when it is
-missing or older than HeatConfig.max_age_days. That step only warns on failure: the app then uses
-the built-in topic frequencies.
+`main` then refreshes, when missing or older than HeatConfig.max_age_days:
+- data/company_freq.json (big-tech company frequencies, app/heat.py)
+- data/lc_catalog.json (LeetCode problem list, app/catalog.py), used to estimate ratings of unrated
+  hot problems (app/estimate.py, computed when the server starts)
+Both only warn on failure: the app then uses the built-in topic frequencies / zerotrac only.
 
 Usage: python -m app.bootstrap [data_dir]   (run.sh calls it before starting the server)
 Failure modes: a failed/invalid ratings download raises BootstrapError with a clear message and
@@ -24,7 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from . import heat
+from . import catalog, heat
 from .config import DEFAULT_DATA_DIR, DataPaths
 from .store import load_json, save_json_atomic
 
@@ -91,7 +93,8 @@ def main(argv: list[str]) -> int:
         return 1
     if created:
         print("Created: " + ", ".join(created))
-    heat.ensure_heat(paths)  # optional data: warns and continues on failure
+    heat.ensure_heat(paths)        # optional data: both warn and continue on failure
+    catalog.ensure_catalog(paths)
     return 0
 
 

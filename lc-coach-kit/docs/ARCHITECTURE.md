@@ -21,6 +21,8 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/library.py` | User-confirmed, idempotent, atomic append of a reframe to `recognition_library.md`. |
 | `app/tags.py` | Automatic, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
 | `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
+| `app/catalog.py` | LeetCode problem list (difficulty, acceptance, premium, tags) in ~42 paged requests. |
+| `app/estimate.py` | Estimated ratings for unrated hot problems: data fit + background Claude CLI refinement. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
 | `app/bootstrap.py` | First-run setup for `./run.sh`: creates missing data files, downloads public ratings once. |
@@ -351,10 +353,51 @@ company, the combined big-tech signal, recency-weighted). The static `PATTERN_FR
 - **Failure:** a failed download only warns. An older copy is kept; with no copy, the static table is used.
   A 404 (company without a list for a window) is skipped and recorded in `missing`.
 - **Tag fetching:** problems whose topics the dataset already gives are skipped by the LeetCode tag fetcher.
-- **Limitation, open decision:** zerotrac rates only contest problems, and batches serve rated problems only.
-  Of the 200 hottest MEDIUM/HARD problems, only 43 are rated, so most classic interview problems (LRU Cache, …)
-  are never served.
+- **Unrated classics:** zerotrac rates only contest problems (#746 onward). Only 43 of the 200 hottest MEDIUM/HARD
+  problems are rated. *Estimated ratings* (below) fixed this.
 - **UI:** Progress says whether ratings are weighted by big-tech data (count and date) or by the built-in table.
+
+## LeetCode catalog (`catalog.py`)
+- **What:** LeetCode's problem-list GraphQL query (`questionList`, 100 per page, 1 request/second, ~42 requests).
+  It returns slug, title, number, difficulty, acceptance rate, premium flag and topic tags for every public
+  problem (4,138 on 2026-12-08). Same endpoint, User-Agent and privacy rules as `tags.py`.
+- **Cache:** `data/lc_catalog.json` (git-ignored). `./run.sh` refreshes it when missing or older than 30 days.
+  Refresh by hand: `python -m app.catalog data --force`.
+- **Failure:** any error (403/429 included) stops the download and writes nothing. Bootstrap only warns and keeps
+  an older copy.
+- **Tags:** catalog tags are merged under the per-problem tag cache (the cache wins). The tag fetcher skips catalog
+  problems, so it now has almost nothing left to fetch.
+
+## Estimated ratings (`estimate.py`)
+**Why:** the user chose "data + Claude CLI" (2026-12-08), so the hottest interview problems can be served.
+- **Targets:** problems with no zerotrac rating, MEDIUM/HARD, that big tech asked (heat > 0): 618 on 2026-12-08.
+- **1. Data estimate:** per difficulty, `rating = a + b·logit(acceptance)`, least squares over the 2,656 rated
+  problems.
+  - 2026-12-08 fit: MEDIUM 1711 − 168·logit, MAE 174; HARD 2252 − 158·logit, MAE 205.
+  - Weak on its own. Classics are extrapolated.
+- **2. CLI refinement** (background thread, `EstimateRefiner`):
+  - Each call sends 25 problems plus 16 calibration anchors: the hottest rated problem in each of 16 rating bins
+    from 1200 to 2600 (Rotting Oranges 1433, Koko 1766, …). ~11 s per call, ~25 calls in total.
+  - The answer is clamped to data ± 400 and to [800, 3200]. The file is saved after every chunk.
+  - Three failed calls in a row stop the job.
+  - It starts with the server when the CLI is available. Off switch: `LC_AUTO_ESTIMATES=0`.
+- **Real check (2026-12-08):** the CLI put most classics 100–400 *below* the data estimate. For example, Number
+  of Islands 1603 → 1450, Trapping Rain Water 2129 → 1860, Merge k Sorted Lists 2181 → 1781. LRU Cache stayed
+  at 1720.
+  - The prompt says only that the data estimate is least reliable for classics, without suggesting a direction.
+- **File:** `data/estimated_ratings.json` holds `{fit, items: {slug: {title, difficulty, rating, data, source}}}`.
+  - `Coach` recomputes the data estimates at startup and keeps CLI values already obtained (re-clamped).
+- **Use:**
+  - `Coach.index` merges the estimates into the zerotrac index, flagged `estimated`; zerotrac always wins. The
+    index reloads when the file changes, while the refiner runs.
+  - Batches serve estimated problems like rated ones. The UI shows `~1720`.
+  - **The log stores real ratings only:** a logged estimated problem keeps `rating: null`. The batch's Log link
+    doesn't pre-fill the estimate either.
+  - Pattern ratings look the estimate up (`skill.rate_patterns(estimated=…)`) and weigh that attempt × 0.75:
+    the outcome is real, but the difficulty is uncertain.
+- **Premium:** `BatchConfig.serve_premium = True`, because the user has LeetCode Premium. Set it to `False` to skip
+  premium-only problems (catalog `paid` flag).
+- **Progress** shows `N contest-rated + M estimated (~), K refined by Claude`, plus the refinement progress.
 
 ## Readiness (`readiness.py`) — SPEC finish line
 Only live entries count. Thresholds are in `config.ReadinessConfig`.
@@ -406,6 +449,7 @@ one command. It creates **only missing** files and never overwrites:
 | `lc-log.json` | a copy of `lc-log.example.json` (empty log, `startLow` 1600) |
 | `lc-coach-log.json` | `{"meta": {"band": [startLow, startLow+150]}}`; focus is then seeded from pattern ratings |
 | `zerotrac_ratings.json` | downloaded once from the public zerotrac dataset (`data.json`), converted to `[{rating, title, slug}]` |
+| `lc_catalog.json` | LeetCode problem list (`catalog.py`); re-downloaded when older than 30 days; failure only warns |
 | `company_freq.json` | big-tech frequencies (`heat.py`); re-downloaded when older than 30 days; failure only warns |
 - **External call:** one GET to `raw.githubusercontent.com` with a generic User-Agent; no user data is sent.
 - **Failure:** a failed download, or one with < 500 problems, stops `run.sh` with a clear message and writes no

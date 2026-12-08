@@ -86,7 +86,7 @@ def test_deterministic_for_seed():
 def test_public_items_have_no_topic_labels():
     out = gen(tags={"p300": ["greedy"]})
     for item in out.items:
-        assert set(item.public()) == {"slug", "title", "rating", "url", "resolve"}
+        assert set(item.public()) == {"slug", "title", "rating", "url", "resolve", "estimated"}
 
 
 def test_due_resolves_first_and_capped():
