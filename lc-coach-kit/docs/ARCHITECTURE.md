@@ -25,6 +25,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/estimate.py` | Estimated ratings for unrated hot problems: data fit + background Claude CLI refinement. |
 | `app/taxonomy.py` | Pattern → subpattern table (the variants big tech asks); subpattern labels double as log topics. |
 | `app/classify.py` | Claude CLI classifies problems into (pattern, subpattern), cached; background job. |
+| `app/coverage.py` | Key subpatterns (by heat), coverage from cold-clean on-time solves, focus targets, maintenance. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
 | `app/bootstrap.py` | First-run setup for `./run.sh`: creates missing data files, downloads public ratings once. |
@@ -396,6 +397,37 @@ them. LeetCode tags can't see intervals, ad-hoc observations or any subpattern e
   LeetCode tag.
 - **Log form:** "What it drilled" shows the classification (`GET /api/classification?name=&url=`) and a subpattern
   picker grouped by pattern. A pick is saved as a topic; the schema is unchanged.
+
+## Time-aware scoring (`skill.outcome_score`)
+**Why (user, 2026-12-08):** a clean 40-minute solve counted the same as a clean 15-minute one.
+- **Score:** clean and on time = 1 · clean but over time = 0.75 · solved but messy = 0.5 · miss = 0.
+- **On time:** ≤ 20 min below 1800, ≤ 30 min from 1800 (`SkillConfig.target_minutes_*`). The problem's rating is
+  the logged one, else the estimate. An entry with no time counts as on time.
+- **Breaking change:** clean but slow solves now raise a pattern's rating less.
+
+## Subpattern coverage (`coverage.py`)
+**Why (user, 2026-12-08):** a pattern could pass without its harder variants, e.g. Heap without two heaps.
+- **Key subpatterns:** a pattern's hottest subpatterns, taken in order until they hold ≥ 80% of its big-tech heat.
+  The heat comes from classified problems with heat > 0; a problem with 2 subpatterns splits its heat.
+  A pattern with no classified hot problems has no key subpatterns, so coverage can't block it before the
+  classifier has run.
+- **Covered:** a cold (core/stretch), clean, on-time solve of a problem in that subpattern within the last 45 days.
+  Re-solves don't cover, because they repeat a known problem.
+- **Passing:** rating ≥ bar, ≥ 5 attempts, **and** no key subpattern missing (`PatternSkill.missing`).
+  - A pattern blocked only by coverage keeps a focus priority of ≥ 25 points per missing key subpattern ×
+    interview weight.
+  - The focus line says what is left, e.g. "1780 ≥ 1750, still to cover: Two heaps".
+- **Batches:**
+  - Focus slot *i* aims at the *i*-th focus target: uncovered key subpatterns (hottest first), then covered key
+    ones (oldest first), then the rest. It falls back to any problem of the focus pattern, still within the
+    focus pattern's edge window `[S, S+100]`.
+  - **Maintenance:** when a passing core pattern hasn't been touched in ≥ 21 days, one tail slot goes to a band
+    problem of that pattern (the longest-untouched pattern first). The batch notes say a maintenance problem
+    is included, without saying which one.
+- **Progress:** a *Subpattern coverage* section lists each pattern's subpatterns with ⭐ for key ones, ✓/○ with the
+  date, and the share of asks. The focus pattern is expanded.
+- **Config:** `CoverageConfig` (`key_share` 0.8, `window_days` 45, `maintenance_days` 21);
+  `SkillConfig.coverage_gap_per_sub` 25.
 
 ## LeetCode catalog (`catalog.py`)
 - **What:** LeetCode's problem-list GraphQL query (`questionList`, 100 per page, 1 request/second, ~42 requests).

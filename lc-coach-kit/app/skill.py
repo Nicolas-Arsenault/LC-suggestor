@@ -19,7 +19,7 @@ until it passes; a passing pattern that decays becomes a candidate again.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date
 
 from typing import Callable
@@ -41,6 +41,7 @@ class PatternSkill:
     passing: bool
     gap: float             # max(0, band top − rating)
     priority: float        # gap × interview weight (0 when passing)
+    missing: list[str] = field(default_factory=list)  # key subpatterns not covered (coverage.py)
 
     @property
     def label(self) -> str:
@@ -64,8 +65,26 @@ def expected(skill: float, rating: float) -> float:
     return 1.0 / (1.0 + 10 ** ((rating - skill) / 400.0))
 
 
-def outcome_score(entry: dict, cfg: SkillConfig = SKILL) -> float:
+def target_minutes(rating: float | None, cfg: SkillConfig = SKILL) -> int:
+    """Interview time budget for a problem: low below time_split_rating, high from it.
+    Unknown rating → the lenient (high) target."""
+    if rating is None or rating >= cfg.time_split_rating:
+        return cfg.target_minutes_high
+    return cfg.target_minutes_low
+
+
+def on_time(entry: dict, rating: float | None, cfg: SkillConfig = SKILL) -> bool:
+    """True when the entry has no time (untimed) or took at most the target minutes."""
+    t = entry.get("time")
+    return t is None or t <= target_minutes(rating, cfg)
+
+
+def outcome_score(entry: dict, cfg: SkillConfig = SKILL, rating: float | None = None) -> float:
+    """clean on time 1 · clean over time over_time_score · solved-messy messy_score · miss 0.
+    `rating` = the problem's rating (for the time target); None skips the time check."""
     if is_clean(entry):
+        if rating is not None and not on_time(entry, rating, cfg):
+            return cfg.over_time_score
         return 1.0
     return cfg.messy_score if entry["solved"] else 0.0
 
@@ -107,17 +126,21 @@ def interview_weight(pattern: str, freq: Freq | None = None) -> float:
 def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today: date,
                   cfg: SkillConfig = SKILL, freq: Freq | None = None,
                   estimated: Callable[[dict], tuple[float, float] | None] | None = None,
-                  patterns_of: Callable[[dict], list[str]] | None = None) -> dict[str, PatternSkill]:
+                  patterns_of: Callable[[dict], list[str]] | None = None,
+                  missing: dict[str, list[str]] | None = None) -> dict[str, PatternSkill]:
     """Rate every pattern (all keys except "other") for `band`. Pure.
 
     Entries before `baseline_ts` count with history_weight; redo/drill with redo_weight.
     Patterns with no attempts get the prior rating (band low) and are never passing.
-    An entry without a rating uses `estimated(entry)` when it gives one (estimate.py), weighted
-    `estimated(entry)` → (rating, weight) for problems with an estimated rating (estimate.py; the
+    An entry without a rating uses `estimated(entry)` → (rating, weight) for problems with an estimated rating (estimate.py; the
     weight reflects the measured estimate error); otherwise the band midpoint, as before.
     `patterns_of(entry)` gives the attempt's patterns (Coach.attempt_patterns: your subpattern
     topic > the problem's classification > your plain topics); default: the logged topics only.
+    Scores are time-aware (outcome_score with the problem's rating).
+    `missing` = pattern → key subpatterns not covered (coverage.py): such a pattern isn't passing,
+    and its focus priority uses ≥ coverage_gap_per_sub points per missing subpattern.
     """
+    missing = missing or {}
     low, high = band
     mid = (low + high) / 2
     samples: dict[str, list[tuple[float, float, float]]] = {p: [] for p in PATTERNS if p != "other"}
@@ -135,7 +158,7 @@ def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today:
                 r, w = est[0], w * est[1]
             else:
                 r = mid
-        sc = outcome_score(e, cfg)
+        sc = outcome_score(e, cfg, float(r))
         for p in (patterns_of or patterns_for_entry)(e):
             if p in samples:
                 samples[p].append((w, float(r), sc))
@@ -145,12 +168,14 @@ def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today:
         rating = solve_rating(smp, float(low), cfg)
         wn = sum(w for w, _, _ in smp)
         fail = (sum(w * (1 - sc) for w, _, sc in smp) / wn) if wn else None
-        passing = rating >= high and counts[p] >= cfg.min_attempts
+        miss = list(missing.get(p, []))
+        passing = rating >= high and counts[p] >= cfg.min_attempts and not miss
         gap = 0.0 if passing else max(0.0, high - rating)
-        # an under-sampled pattern already rated above the bar still needs attempts:
-        # give it a minimal priority (1 point) so it isn't ignored, without faking its gap
-        priority = 0.0 if passing else max(gap, 1.0) * interview_weight(p, freq)
-        out[p] = PatternSkill(p, rating, counts[p], wn, fail, passing, gap, priority)
+        # an under-sampled pattern already rated above the bar still needs attempts: a minimal
+        # priority (1 point) so it isn't ignored; missing key subpatterns count as a gap too
+        need = max(gap, cfg.coverage_gap_per_sub * len(miss), 1.0)
+        priority = 0.0 if passing else need * interview_weight(p, freq)
+        out[p] = PatternSkill(p, rating, counts[p], wn, fail, passing, gap, priority, miss)
     return out
 
 

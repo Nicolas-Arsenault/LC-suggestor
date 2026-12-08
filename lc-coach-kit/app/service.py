@@ -19,9 +19,9 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import catalog, classify, dashboard_md, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
+from . import catalog, classify, coverage, dashboard_md, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
 from .config import GOAL, DataPaths
-from .patterns import PATTERNS, RatingsIndex, normalize_slug, patterns_for_entry
+from .patterns import PATTERNS, RatingsIndex, core_patterns, normalize_slug, patterns_for_entry
 from .taxonomy import SUBPATTERNS, TAXONOMY, explicit_pairs
 from .state import CoachState, load_state, make_slot_of, save_state
 
@@ -132,6 +132,19 @@ class Coach:
         """
         return (explicit_pairs(entry) or self._classes().get(self._slug(entry))
                 or [(p, None) for p in patterns_for_entry(entry)])
+
+    def _rating_of(self, entry: dict) -> float | None:
+        """The problem's rating for the time target: logged (zerotrac) rating, else the estimate."""
+        if entry["rating"] is not None:
+            return float(entry["rating"])
+        est = self._estimated_rating(entry)
+        return est[0] if est else None
+
+    def _coverage(self, log: dict) -> coverage.Coverage:
+        """Subpattern coverage over the whole log (coverage.py); key subpatterns from the
+        classified big-tech problems' heat."""
+        key, share = coverage.key_subpatterns(self._classes(), self._heat()[0])
+        return coverage.compute(log["entries"], self.attempt_pairs, self._rating_of, self.today(), key, share)
 
     def attempt_patterns(self, entry: dict) -> list[str]:
         out: list[str] = []
@@ -247,7 +260,11 @@ class Coach:
     def _evaluate(self, log: dict, state: CoachState) -> decisions.Evaluation:
         return decisions.evaluate(state, log["entries"], self._baseline(log), self.today(),
                                   freq=self._freq(), estimated=self._estimated_rating,
-                                  patterns_of=self.attempt_patterns)
+                                  patterns_of=self.attempt_patterns, missing=self._missing(log))
+
+    def _missing(self, log: dict) -> dict[str, list[str]]:
+        cov = self._coverage(log)
+        return {p: cov.missing(p) for p in cov.key}
 
     def _decide_and_save(self, log: dict) -> decisions.Evaluation:
         """Re-evaluate after a change, apply fired decisions, persist state, refresh the md mirror."""
@@ -362,7 +379,9 @@ class Coach:
         trailing = stats.trailing_clean_rate(live)
         ev = self._evaluate(log, state)
         # weakest (highest interview-weighted gap) first; passing patterns last
-        patterns = [s.to_dict() for s in sorted(ev.skills.values(), key=lambda s: (-s.priority, s.label))]
+        cov = self._coverage(log)
+        patterns = [s.to_dict() | {"subs": coverage.subpattern_view(cov, s.pattern)}
+                    for s in sorted(ev.skills.values(), key=lambda s: (-s.priority, s.label))]
         return {
             "patterns": patterns,
             "bar": state.band[1],
@@ -433,6 +452,7 @@ class Coach:
             due = queue.due_items(self._queue(log), self.today())
             rng = random.Random(seed if seed is not None else self.now_ms())
             skills = self._evaluate(log, state).skills
+            cov = self._coverage(log)
             fs = skills.get(state.focus)
             out = batch_mod.generate_batch(state, log["entries"], self.index, due, rng,
                                            tags=self._tags(), coach=self._coach(),
@@ -441,7 +461,11 @@ class Coach:
                                            unsettled={p for p, s in skills.items() if not s.passing},
                                            heat=self._heat()[0], freq=self._freq(),
                                            premium={s for s, q in self._catalog().items() if q.get("paid")},
-                                           classes=self._classes())
+                                           classes=self._classes(),
+                                           focus_subs=coverage.focus_targets(cov, state.focus),
+                                           maintenance=coverage.maintenance_patterns(
+                                               cov, [p for p in core_patterns(state.band)
+                                                     if skills.get(p) and skills[p].passing], self.today()))
             batch_mod.record_served(state, out)
             batch = {"date": self.today().isoformat(), "created_ts": self.now_ms(),
                      "items": [i.public() for i in out.items],

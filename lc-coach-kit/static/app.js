@@ -266,6 +266,18 @@ async function showProgress() {
                     title: `${x.attempts} attempts · fail ${pct(x.fail_rate)} · ${x.state}` },
           `${x.label} · ${x.rating}`)))),
     h("section", {},
+      h("h1", {}, "Subpattern coverage"),
+      h("p", { class: "muted small" }, "A pattern passes only once its key (⭐) subpatterns have a clean, on-time cold solve in the last 45 days. Key = the variants big tech asks most."),
+      p.patterns.filter((x) => x.subs && x.subs.length).map((x) => {
+        const key = x.subs.filter((s) => s.key);
+        const done = key.filter((s) => s.covered).length;
+        return h("details", { open: x.pattern === p.focus },
+          h("summary", {}, `${x.label} · ${key.length ? `${done}/${key.length} key covered` : "not classified yet"}`),
+          h("ul", { class: "plain" }, x.subs.map((s) => h("li", {},
+            h("span", { class: s.covered ? "ok" : "" }, `${s.key ? "⭐ " : ""}${s.covered ? "✓" : "○"} ${s.label}`),
+            h("span", { class: "muted" }, `${s.share ? Math.round(s.share * 100) + "% of asks" : ""}${s.covered ? " · " + s.covered : ""}`)))));
+      })),
+    h("section", {},
       h("h1", {}, live ? "Weakness buckets (since baseline)" : "Weakness buckets (history)"),
       bucketBar(live ? p.buckets_live : p.buckets_history)),
     h("section", {},

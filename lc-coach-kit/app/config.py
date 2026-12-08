@@ -114,6 +114,16 @@ class SkillConfig:
     history_weight: float = 0.5
     redo_weight: float = 0.5
     messy_score: float = 0.5
+    # Time-aware scoring (user, 2026-12-08): a clean solve over the target time scores
+    # over_time_score instead of 1. Target = target_minutes_low below time_split_rating, else
+    # target_minutes_high (interviews give ~20 min per medium, ~30 for a hard one). No time → 1.
+    over_time_score: float = 0.75
+    target_minutes_low: int = 20
+    target_minutes_high: int = 30
+    time_split_rating: int = 1800
+    # A pattern rated ≥ the bar but missing key subpatterns isn't passing; its focus priority uses
+    # at least this many points per missing key subpattern as its gap (coverage.py).
+    coverage_gap_per_sub: int = 25
     min_attempts: int = 5
     focus_window: int = 100
     near_margin: int = 100
@@ -293,6 +303,20 @@ class EstimateConfig:
 
 
 ESTIMATE = EstimateConfig()
+
+
+@dataclass(frozen=True)
+class CoverageConfig:
+    """Subpattern coverage (app/coverage.py).
+    key_share: key subpatterns = the hottest ones holding ≥ this share of the pattern's heat.
+    window_days: a cold-clean on-time solve covers its subpattern for this long.
+    maintenance_days: a passing pattern untouched this long gets one tail slot."""
+    key_share: float = 0.8
+    window_days: int = 45
+    maintenance_days: int = 21
+
+
+COVERAGE = CoverageConfig()
 
 
 @dataclass(frozen=True)

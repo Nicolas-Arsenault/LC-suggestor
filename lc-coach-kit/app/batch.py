@@ -145,6 +145,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                    focus_rating: float | None = None, unsettled: set[str] | None = None,
                    heat: Heat | None = None, freq: dict[str, float] | None = None,
                    premium: set[str] | None = None, classes: Classes | None = None,
+                   focus_subs: list[str] | None = None, maintenance: list[str] | None = None,
                    cfg: BatchConfig = BATCH, kcfg: SkillConfig = SKILL, hcfg: HeatConfig = HEAT) -> Batch:
     """Compose one batch. Raises nothing for thin data: it returns fewer items plus a note.
 
@@ -156,6 +157,10 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
 
     Estimated ratings (estimate.py) are in `index` flagged "estimated" and are served like rated
     ones. `premium` = premium-only slugs, skipped unless BatchConfig.serve_premium.
+
+    Subpatterns (coverage.py): focus slot i aims at focus_subs[i] (uncovered key subpatterns first),
+    falling back to any focus-pattern problem. `maintenance` (passing patterns untouched for a while):
+    the first one gets one tail slot (a problem of that pattern in the band).
 
     Big-tech heat (heat.py, optional): every focus and tail draw is weighted × heat.boost(slug), so
     at the same rating a problem big tech asked often and recently is preferred. The dataset's
@@ -217,7 +222,11 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     focus = state.focus
     tagged_focus = [c for c in focus_pool if focus in (patterns_of(c["slug"], tags, classes) or set())]
     remaining = n_focus
-    k = edge_first(tagged_focus, f_lo, f_hi, remaining, "focus", hot)
+    k = 0
+    for target in (focus_subs or [])[:n_focus]:
+        in_sub = [c for c in tagged_focus if any(s == target for _, s in (classes or {}).get(c["slug"], []))]
+        k += edge_first(in_sub, f_lo, f_hi, 1, "focus", hot)
+    k += edge_first(tagged_focus, f_lo, f_hi, remaining - k, "focus", hot)
     focus_tagged = k
     remaining -= k
     if remaining and focus_picker:
@@ -248,6 +257,13 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
         return w * 2 if pats & unsettled else w
 
     tail_k = n_tail + remaining
+    # maintenance slot: a passing pattern you haven't touched lately (keeps coverage from expiring)
+    if maintenance and tail_k:
+        p0 = maintenance[0]
+        cands = [c for c in band_pool if p0 in (patterns_of(c["slug"], tags, classes) or set())]
+        if edge_first(cands, low, high, 1, "tail", hot):
+            tail_k -= 1
+            notes.append(f"includes one maintenance problem for a pattern you haven't practised lately")
     # probe slot(s): very top of the band — a cross-pattern readiness check
     tail_k -= draw(_window(band_pool, high - cfg.probe_width, high), min(cfg.probes, tail_k), "tail", tail_weight)
     edge_first(band_pool, low, high, tail_k, "tail", tail_weight)
