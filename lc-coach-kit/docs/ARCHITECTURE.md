@@ -68,11 +68,10 @@ problems for spaced repetition**.
 - History feeds the re-solve queue (milestone 4) and no-repeats only. Stats and decisions use
   `stats.live_entries(log)` only. With no key set, everything is live.
 - The key must be an int when present; `validate_log` rejects anything else.
-- Set on 2026-12-07 for the real log. All 71 existing entries are now history, and the decision rules will show
-  "collecting data: 0/N" until new solves are logged.
-- Before this, 9 problems that existed only in `lc-coach-log.json` were imported into `lc-log.json` (ids
-  `import-<slug>`, user-approved). Backups: `data/backups/lc-log.2026-12-07.json` (before the import) and
-  `…pre-baseline.json` (before the baseline was set).
+- Real log on 2026-12-07: the live file was replaced by a user-supplied merged history (72 entries = the original 62
+  + 10 accurate recent entries). This replaced an earlier stop-gap import of 9 entries rebuilt from `lc-coach-log.json`.
+  `statsSinceTs` was set to that moment, so all 72 are history, and the decision rules show
+  "collecting data: 0/N" until new solves are logged. Backups are in `data/backups/` (one per step).
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy
