@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import decisions, library, llm, queue, stats, store, tags
+from . import dashboard_md, decisions, library, llm, queue, readiness, stats, store, tags
 from .config import DataPaths
 from .patterns import PATTERNS, RatingsIndex, normalize_slug
 from .state import CoachState, load_state, make_slot_of, save_state
@@ -50,10 +50,15 @@ class Coach:
         self.index = RatingsIndex.load(paths.ratings)
         store.load_log(paths.log)  # fail fast on a broken log before anything else
         store.ensure_backup(paths.log, paths.backups, self.today())
-        if paths.coach_log.exists():
-            store.ensure_backup(paths.coach_log, paths.backups, self.today())
+        for extra in (paths.coach_log, self.md_path):
+            if extra.exists():  # the md backup keeps the coach's hand-written version
+                store.ensure_backup(extra, paths.backups, self.today())
 
     # ---------- helpers ----------
+    @property
+    def md_path(self):
+        return self.paths.data_dir / "lc-coach-log.md"
+
     def today(self) -> date:
         return self.clock().date()
 
@@ -82,11 +87,24 @@ class Coach:
                                   make_slot_of(state, self.index))
 
     def _decide_and_save(self, log: dict) -> decisions.Evaluation:
-        """Re-evaluate after a change, apply fired decisions, persist state."""
+        """Re-evaluate after a change, apply fired decisions, persist state, refresh the md mirror."""
         state = self._state(log)
         ev = self._evaluate(log, state)
-        save_state(self.paths.coach_log, decisions.apply(state, ev, self.now_ms()))
+        new_state = decisions.apply(state, ev, self.now_ms())
+        save_state(self.paths.coach_log, new_state)
+        self._write_md(log, new_state)
         return ev
+
+    def _readiness(self, log: dict, state: CoachState) -> list[readiness.Criterion]:
+        return readiness.evaluate(state, stats.live_entries(log), make_slot_of(state, self.index), self.today())
+
+    def _write_md(self, log: dict, state: CoachState) -> None:
+        """Regenerate lc-coach-log.md (human-readable mirror)."""
+        live = stats.live_entries(log)
+        text = dashboard_md.render(self.today(), state, self._evaluate(log, state),
+                                   stats.trailing_clean_rate(live), self._readiness(log, state),
+                                   self._queue(log), log["entries"])
+        dashboard_md.write(self.md_path, text)
 
     # ---------- LLM (Claude Code CLI) ----------
     def llm_available(self) -> bool:
@@ -138,6 +156,7 @@ class Coach:
         state = self._state(log)
         ev = self._evaluate(log, state)
         due = queue.due_items(self._queue(log), self.today())
+        ready = self._readiness(log, state)
         return {
             "band": state.band,
             "band_message": ev.band.message,
@@ -148,6 +167,8 @@ class Coach:
             "focus_suggestion": {"pattern": ev.suggestion.chosen, "why": ev.suggestion.why},
             "due_count": len(due),
             "has_batch": bool(state.last_batch.get("items")),
+            "readiness_met": sum(c.met for c in ready),
+            "readiness_total": len(ready),
         }
 
     def progress_view(self) -> dict:
@@ -178,6 +199,7 @@ class Coach:
             "recent": stats.newest_first(log["entries"])[:10],
             "queue": [{"slug": i.slug, "name": i.name, "due": i.due.isoformat(), "stage": i.stage,
                        "misses": i.misses, "url": i.url} for i in self._queue(log)],
+            "readiness": [c.to_dict() for c in self._readiness(log, state)],
             "live_count": len(live),
             "history_count": len(history),
         }
@@ -204,6 +226,7 @@ class Coach:
                                 "items": [i.public() for i in out.items],
                                 "notes": out.notes, "reminder": out.reminder}
             save_state(self.paths.coach_log, state)
+            self._write_md(log, state)
             return state.last_batch
 
     def _tags(self) -> dict:

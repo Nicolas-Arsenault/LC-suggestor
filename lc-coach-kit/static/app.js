@@ -53,6 +53,9 @@ async function showToday() {
     h("p", { class: "line muted" }, t.band_message),
     h("h1", {}, "Focus"),
     h("p", { class: "line" }, t.focus_label, h("br"), h("span", { class: "muted small" }, t.focus_message)),
+    h("h1", {}, "Big-tech readiness"),
+    h("p", { class: "line" }, `${t.readiness_met}/${t.readiness_total} criteria met`,
+      h("a", { class: "link small", href: "#progress", style: "margin-left:10px" }, "details")),
     h("h1", {}, "Re-solves"),
     h("p", { class: "line" }, t.due_count === 0 ? "Nothing due." : `${t.due_count} re-solve${t.due_count > 1 ? "s" : ""} due.`,
       t.due_count > 2 ? h("span", { class: "muted small" }, " Each batch includes the 2 most overdue.") : null),
@@ -118,8 +121,9 @@ function entryForm(initial, onSave, saveLabel = "Save") {
       rating: num(f.rating), kind: f.kind.value, time: num(f.time), cap: num(f.cap) ?? 30,
       wrong: num(f.wrong) ?? 0, solved: f.solved.checked, hint: f.hint.checked,
       reason: f.reason.value, note: f.note.value,
-      topics: f.topics.value.split(",").map((s) => s.trim()).filter(Boolean),
+      topics: f.topics.value.split(",").map((s) => s.trim()).filter((t) => t && t.toLowerCase() !== "mock"),
     };
+    if (f.mock.checked) fields.topics.push("Mock");  // readiness criterion 5
     const btn = form.querySelector("button[type=submit]");
     btn.disabled = true;
     try { await onSave(fields); } catch (err) { form.append(errorBox(err)); } finally { btn.disabled = false; }
@@ -135,10 +139,13 @@ function entryForm(initial, onSave, saveLabel = "Save") {
       h("div", {}, h("label", {}, "Wrong subs"), input("wrong", { type: "number", min: 0 }))),
     h("div", { class: "row" },
       h("label", { class: "check" }, (f.solved = h("input", { type: "checkbox", checked: v.solved })), "Solved"),
-      h("label", { class: "check" }, (f.hint = h("input", { type: "checkbox", checked: v.hint })), "Used a hint")),
+      h("label", { class: "check" }, (f.hint = h("input", { type: "checkbox", checked: v.hint })), "Used a hint"),
+      h("label", { class: "check" }, (f.mock = h("input", { type: "checkbox",
+        checked: (v.topics || []).some((t) => t.toLowerCase() === "mock") })), "Timed mock")),
     h("label", {}, "Fail tag"),
     (f.reason = h("select", {}, REASONS.map(([val, txt]) => h("option", { value: val, selected: val === v.reason }, txt)))),
-    h("label", {}, "Topics (comma-separated)"), (f.topics = h("input", { value: (v.topics || []).join(", ") })),
+    h("label", {}, "Topics (comma-separated)"),
+    (f.topics = h("input", { value: (v.topics || []).filter((t) => t.toLowerCase() !== "mock").join(", ") })),
     h("label", {}, "Note"), (f.note = h("textarea", {}, v.note || "")),
     input("url", { type: "hidden" }),
     h("button", { class: "primary", type: "submit" }, saveLabel),
@@ -207,6 +214,11 @@ async function showProgress() {
   const p = await api("/api/progress");
   const live = p.live_count > 0;
   render(
+    h("section", {},
+      h("h1", {}, `Big-tech readiness (${p.readiness.filter((c) => c.met).length}/${p.readiness.length})`),
+      h("ul", { class: "plain" }, p.readiness.map((c) => h("li", {},
+        h("span", { class: c.met ? "ok" : "" }, `${c.met ? "✓" : "○"} ${c.label}`),
+        h("span", { class: "muted", title: `target: ${c.target}` }, c.value))))),
     h("section", {},
       h("h1", {}, "Patterns"),
       h("div", { class: "chips" }, p.patterns.map((x) =>

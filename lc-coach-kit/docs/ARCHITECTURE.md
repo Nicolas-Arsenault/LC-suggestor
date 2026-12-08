@@ -19,6 +19,8 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/llm.py` | Claude Code CLI wrapper (`claude -p … --output-format json --json-schema`), bounded digest, free-text parsing, focus picker. |
 | `app/library.py` | User-confirmed, idempotent, atomic append of a reframe to `recognition_library.md`. |
 | `app/tags.py` | Opt-in, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
+| `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
+| `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
 | `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
@@ -257,6 +259,37 @@ status. Each screen has one primary action.
   - A `null` question (unknown slug) is not cached, so it never looks like "known, no tags".
 - **Effect on batches:** focus slots draw from problems tagged with the focus pattern. DROP tags filter out
   exotic topics. The tail is weighted by asked-topic frequency. Tag → pattern mapping is `batch.TAG_TO_PATTERN`.
+
+## Readiness (`readiness.py`) — SPEC finish line
+Only live entries count. Thresholds are in `config.ReadinessConfig`.
+| # | Criterion | Met when |
+|---|---|---|
+| 1 | Band | band low ≥ 1700 **and** ≥ 8 of the trailing 12 cold attempts rated ≥ 1700 are cold-clean |
+| 2 | Coverage | every pattern in `patterns.CORE_PATTERNS` (19 keys, the library's checklist) is `graduated` |
+| 3 | Mixed recognition | ≥ 70% cold-clean over mixed-tail cold attempts in the window, with **≥ 10** of them |
+| 4 | Leaks | < 15% of in-window cold misses are execution/reading, with **≥ 10** cold attempts in the window |
+| 5 | Mocks | ≥ 5 clean entries with the `Mock` topic (the Log form's "Timed mock" checkbox) |
+
+- **Decision:** the minimum sample sizes in 3 and 4 are ours (the SPEC gives none). They follow decision_rules.md's
+  "never decide on too little data".
+- **`Mock`** is a meta topic (`patterns.META_TOPICS`): it marks *how* an attempt was done, so pattern stats skip it.
+- **Display:** shown on Progress as a checklist with the current numbers and the target on hover. Today shows "X/5".
+
+## Markdown mirror (`dashboard_md.py`)
+`data/lc-coach-log.md` is regenerated after every log, edit, delete, import or batch.
+- **Contents:** where you are, the readiness checklist, the pattern table (weak first), the first 10 of the
+  queue, the roadmap, decision history and recent attempts.
+- **Your original text:** the coach's hand-written version is kept by the startup backup
+  (`backups/lc-coach-log.<date>.md`). `ensure_backup` now keeps each file's own extension.
+- **Writes:** atomic.
+
+## `lc-coach-log.json` as a cache
+The app's live state is `app_state`. The coach's original keys (`pattern_status`, `resolve_queue`, `problems`,
+`still_open_proposed`, …) are kept unchanged.
+- They're used as **seed and exclusion inputs**: statuses seed the state once, `resolve_queue` items fill gaps
+  in the log-derived queue, and `problems`/`still_open_proposed` are never served.
+- They're not rewritten, so the original assessment stays intact. If they disagree with the log,
+  `lc-log.json` wins.
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy

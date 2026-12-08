@@ -137,3 +137,10 @@ def test_real_log_loads_all_entries(real_data_dir):
     assert len(log["entries"]) >= 62
     store.save_log(real_data_dir.log, log)
     assert store.load_log(real_data_dir.log) == log
+
+
+def test_backup_keeps_original_extension(tmp_path):
+    md = tmp_path / "lc-coach-log.md"
+    md.write_text("# hand-written")
+    out = store.ensure_backup(md, tmp_path / "backups", date(2026, 12, 7))
+    assert out.name == "lc-coach-log.2026-12-07.md" and out.read_text() == "# hand-written"
