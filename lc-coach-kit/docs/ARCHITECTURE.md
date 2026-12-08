@@ -19,7 +19,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries). |
 | `app/llm.py` | Claude Code CLI wrapper (`claude -p … --output-format json --json-schema`), bounded digest, free-text parsing, focus picker. |
 | `app/library.py` | User-confirmed, idempotent, atomic append of a reframe to `recognition_library.md`. |
-| `app/tags.py` | Opt-in, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
+| `app/tags.py` | Automatic, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
 | `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
 | `app/bootstrap.py` | First-run setup for `./run.sh`: creates missing data files, downloads public ratings once. |
@@ -90,7 +90,8 @@ problems for spaced repetition**.
 ## `state.py`
 - **Storage:** stored in `lc-coach-log.json` under a new `app_state` key. Every other key in that file is preserved,
   and writes are atomic.
-- **Fields:** band, band_since_ts, focus, focus_since_ts, band_history, focus_history, served, last_batch.
+- **Fields:** band, band_since_ts, focus, focus_since_ts, band_history, focus_history, served, plus `last_batch`
+  (legacy, now always empty: the batch lives in `data/current_batch.json`).
 - **Seeding:** when `app_state` is absent: band = `meta.band`; focus = `skill.choose_focus` on ratings computed from
   the log. Band and focus windows start at the stats baseline. The coach's free-text statuses are no longer used
   (2026-12-07 redesign: everything is computed from data).
@@ -201,7 +202,7 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 |---|---|---|
 | GET | `/api/today` | band, decision message, focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, readiness X/5 |
 | GET | `/api/progress` | pattern ratings (`rating`, `attempts`, `fail_rate`, `state`, `priority`; weakest first), `bar`, `focus`, buckets (live and history), trailing rate, histories, recent 10, queue |
-| GET / POST | `/api/batch` | current batch / generate a new one (`?seed=` for determinism). Public items only. |
+| GET / POST | `/api/batch` | current batch with per-item `done`, `done_count`, `complete` / generate a new one (`?seed=` for determinism). **409** while the current batch has unlogged problems (`?force=true` overrides; API only). |
 | GET / POST | `/api/entries` | list (newest first) / add. The server sets `id`, `ts`, and defaults (`date`=today, cap 30, …); `rating`/`url` come from zerotrac when the name resolves. |
 | PUT / DELETE | `/api/entries/{id}` | edit (editable fields only) / delete. 404 for an unknown id. |
 | POST | `/api/import` | merge an updated `lc-log.json` copy (de-dupe by id, incoming wins). The baseline is kept. |
@@ -216,9 +217,11 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## UI (`static/`)
 Follows ui_prompt.md: one 640px column, system font, light/dark via `prefers-color-scheme`, and color used only for
 status. Each screen has one primary action.
-- **Today:** band and decision line, focus with `rating → bar` and why it was chosen, due count, then **Start today's batch**.
-- **Batch:** title · rating · LeetCode link. A re-solve marker is the only label. An "attempted" checkbox is kept in
-  localStorage, and a **Log** link prefills the Log form (kind `redo` for re-solves).
+- **Today:** band and decision line, focus with `rating → bar` and why it was chosen, due count, then
+  **Start today's batch**, or **Continue batch · x/N logged** while one is open.
+- **Batch:** title · rating · LeetCode link. A re-solve marker is the only label. A **Log** link prefills the Log form
+  (kind `redo` for re-solves); once logged, the row is struck through as "✓ logged". After saving, *Back to batch*
+  returns here.
 - **Log:** the structured form, primary action **Save**. M7 adds the free-text box on top.
 - **Progress:** read-only.
   - pattern rating chips (`label · rating`, colored by state, focus outlined), weakest for interviews first
@@ -276,11 +279,18 @@ status. Each screen has one primary action.
   cause, matched the existing "flow toward the root" reframe and noticed the repeat miss from history.
 
 ## Topic tags (`tags.py`)
-- **External call:** opt-in only. It runs when the user clicks *Fetch topic tags* on Progress.
+- **External call:** automatic (user decision 2026-12-08; it was opt-in before). `Coach.auto_fetch_tags()` starts
+  a background fetch of uncached candidates at server start and after every batch and every log change (a band
+  move brings new candidates).
+  - **Off switch:** `LC_AUTO_TAGS=0 ./run.sh`. Then Progress shows a *Fetch topic tags* button (manual mode).
+  - **No retry after a block:** if LeetCode answers 403/429, auto mode doesn't restart in the same session.
+    Progress then shows a *Retry* button.
+  - **Tests:** `Coach(auto_tags=False)` is the default, so tests never touch the network. Only `create_app()`'s
+    default coach turns it on.
   - Request: `POST https://leetcode.com/graphql` with `question(titleSlug){ topicTags { slug name } }`.
   - Only the public problem slug is sent, with a generic User-Agent and the problem page as Referer.
   - Verified against the live endpoint once (car-fleet → array, stack, sorting, monotonic-stack).
-- **What gets fetched:** up to `limit` (default 150, max 1000) unattempted, unserved problems within ±100 of
+- **What gets fetched:** up to `limit` (auto: 1000; manual default 150, max 1000) unattempted, unserved problems within ±100 of
   the band, nearest to the band's top edge first.
 - **How it runs:** in a background thread. `POST /api/tags/fetch` returns immediately (409 if a job is already
   running), and `GET /api/tags/status` reports progress. The UI polls every 2s.
@@ -322,6 +332,17 @@ The app's live state is `app_state`. The coach's original keys (`pattern_status`
   in the log-derived queue, and `problems`/`still_open_proposed` are never served.
 - They're not rewritten, so the original assessment stays intact. If they disagree with the log,
   `lc-log.json` wins.
+
+## Current batch (`data/current_batch.json`)
+**Why:** a batch should stay on screen until you've worked through it (user request 2026-12-08). Before, it was
+replaced by every click on *Start today's batch*, and "attempted" was only a checkbox in the browser.
+- **Storage:** `{date, created_ts, items, notes, reminder}` in `data/current_batch.json` (git-ignored, atomic write).
+- **Done = logged:** an item is done once an entry for the same problem (any name variant, via `normalize_slug`)
+  is logged at or after `created_ts`. Earlier attempts (for example the miss that made it a re-solve) don't count.
+- **Lifecycle:** while any item isn't logged, `POST /api/batch` returns 409. Today shows *Continue batch · x/N logged*.
+  When all are logged, Today shows *Start next batch*.
+- **Migration:** a batch saved by an older version in `app_state.last_batch` is picked up once, with
+  `created_ts` = start of its date.
 
 ## First-run setup (`bootstrap.py`)
 `./run.sh` runs `python -m app.bootstrap <data dir>` before starting the server, so a fresh clone works with

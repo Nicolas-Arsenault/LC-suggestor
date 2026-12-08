@@ -42,11 +42,16 @@ const pct = (x) => (x === null || x === undefined ? "—" : `${Math.round(x * 10
 // ---------- Today ----------
 async function showToday() {
   const t = await api("/api/today");
-  const start = h("button", { class: "primary", onclick: async (e) => {
-    e.target.disabled = true; e.target.textContent = "Picking problems…";
-    try { await api("/api/batch", { method: "POST" }); location.hash = "#batch"; }
-    catch (err) { view.append(errorBox(err)); e.target.disabled = false; }
-  } }, "Start today's batch");
+  // A batch stays until every problem in it is logged; only then can a new one start.
+  const active = t.batch && !t.batch.complete;
+  const start = active
+    ? h("button", { class: "primary", onclick: () => { location.hash = "#batch"; } },
+        `Continue batch · ${t.batch.done}/${t.batch.total} logged`)
+    : h("button", { class: "primary", onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = "Picking problems…";
+        try { await api("/api/batch", { method: "POST" }); location.hash = "#batch"; }
+        catch (err) { view.append(errorBox(err)); e.target.disabled = false; }
+      } }, t.batch ? "Start next batch" : "Start today's batch");
   render(
     h("h1", {}, "Band"),
     h("p", { class: "big" }, fmtBand(t.band)),
@@ -62,26 +67,18 @@ async function showToday() {
     h("p", { class: "line" }, t.due_count === 0 ? "Nothing due." : `${t.due_count} re-solve${t.due_count > 1 ? "s" : ""} due.`,
       t.due_count > 2 ? h("span", { class: "muted small" }, " Each batch includes the 2 most overdue.") : null),
     start,
-    t.has_batch ? h("a", { class: "link secondary", href: "#batch" }, "Open current batch") : null,
     h("a", { class: "link secondary", href: "#log" }, "Log a solve"),
   );
 }
 
 // ---------- Batch ----------
-const doneKey = (slug) => `lc-done:${slug}`;
 async function showBatch() {
   const b = await api("/api/batch");
   if (!b.items || !b.items.length) {
     return render(h("p", {}, "No batch yet."), h("a", { class: "link", href: "#today" }, "Back to Today"));
   }
   const list = h("ol", { class: "batch" }, b.items.map((it) => {
-    const li = h("li", { class: localStorage.getItem(doneKey(it.slug)) ? "done" : "" });
-    const box = h("input", { type: "checkbox", "aria-label": "attempted",
-      checked: !!localStorage.getItem(doneKey(it.slug)),
-      onchange: (e) => {
-        e.target.checked ? localStorage.setItem(doneKey(it.slug), "1") : localStorage.removeItem(doneKey(it.slug));
-        li.classList.toggle("done", e.target.checked);
-      } });
+    const li = h("li", { class: it.done ? "done" : "" });
     const logLink = h("a", { class: "link", href: "#log", onclick: () => {
       sessionStorage.setItem("lc-prefill", JSON.stringify({
         name: it.title, url: it.url, rating: it.rating, kind: it.resolve ? "redo" : "core" }));
@@ -92,13 +89,14 @@ async function showBatch() {
         h("span", { class: "muted" }, it.rating ?? "unrated"),
         it.resolve ? h("span", { class: "muted" }, "re-solve") : null,
         h("a", { class: "link", href: it.url, target: "_blank", rel: "noopener" }, "Open on LeetCode"),
-        logLink, box),
+        it.done ? h("span", { class: "muted" }, "✓ logged") : logLink),
     );
     return li;
   }));
   render(
-    h("h1", {}, `Batch · ${b.date}`),
+    h("h1", {}, `Batch · ${b.date} · ${b.done_count}/${b.items.length} logged`),
     list,
+    b.complete ? h("p", { class: "notice" }, "All logged. ", h("a", { class: "link", href: "#today" }, "Start the next batch")) : null,
     ...(b.notes || []).map((n) => h("p", { class: "notice small muted" }, n)),
     h("p", { class: "small muted" }, b.reminder || ""),
   );
@@ -170,6 +168,7 @@ async function showLog() {
   const save = async (fields) => {
     const r = await api("/api/entries", { method: "POST", body: fields });
     render(h("h1", {}, "Log a solve"), savedMessage(r),
+      prefill.name ? h("a", { class: "link secondary", href: "#batch" }, "Back to batch") : null,
       h("a", { class: "link secondary", href: "#today" }, "Back to Today"),
       h("button", { class: "link secondary", onclick: showLog }, "Log another"));
   };
@@ -253,23 +252,26 @@ async function showProgress() {
   );
 }
 
-// Opt-in LeetCode topic tags (external call) — improves focus picks and filtering.
+// LeetCode topic tags (external call, automatic in the background) — improves focus picks and filtering.
 function tagSection() {
   const line = h("p", { class: "small muted" }, "…");
-  const btn = h("button", { onclick: async () => {
+  const btn = h("button", { hidden: true, onclick: async () => {
     btn.disabled = true;
-    try { await api("/api/tags/fetch", { method: "POST", body: { limit: 150 } }); poll(); }
+    try { await api("/api/tags/fetch", { method: "POST", body: { limit: 1000 } }); poll(); }
     catch (err) { line.textContent = err.message; btn.disabled = false; }
-  } }, "Fetch topic tags");
+  } });
   const describe = (s) => s.running
-    ? `Fetching tags… ${s.done}/${s.total}`
+    ? `Fetching tags in the background… ${s.done}/${s.total}`
     : `${s.cached} problems tagged · ${s.uncached_candidates} untagged near your band` +
-      (s.stopped_reason ? ` · ${s.stopped_reason}` : "") + (s.errors ? ` · ${s.errors} errors` : "");
+      (s.stopped_reason ? ` · ${s.stopped_reason}` : "");
   async function poll() {
     const s = await api("/api/tags/status").catch(() => null);
     if (!s) return;
     line.textContent = describe(s);
-    btn.disabled = s.running || s.uncached_candidates === 0;
+    // auto mode: a button only to retry after LeetCode stopped us; manual mode: the fetch button
+    const show = !s.running && s.uncached_candidates > 0 && (!s.auto || s.stopped_reason);
+    btn.hidden = !show; btn.disabled = false;
+    btn.textContent = s.stopped_reason ? "Retry" : "Fetch topic tags";
     if (s.running && document.body.contains(line)) setTimeout(poll, 2000);
   }
   poll();

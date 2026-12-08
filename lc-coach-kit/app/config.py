@@ -66,6 +66,11 @@ class DataPaths:
     def backups(self) -> Path:
         return self.data_dir / BACKUP_DIRNAME
 
+    @property
+    def current_batch(self) -> Path:
+        """The active batch (service.Coach): kept until every problem in it is logged."""
+        return self.data_dir / "current_batch.json"
+
 
 @dataclass(frozen=True)
 class SkillConfig:

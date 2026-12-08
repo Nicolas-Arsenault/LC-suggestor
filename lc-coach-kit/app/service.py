@@ -30,6 +30,10 @@ EDITABLE_FIELDS = ("date", "name", "url", "rating", "kind", "topics", "time", "c
                    "wrong", "solved", "hint", "reason", "note")
 
 
+class BatchInProgress(Exception):
+    """POST /api/batch while the current batch still has unlogged problems (→ HTTP 409)."""
+
+
 def new_id() -> str:
     """16-char lowercase base36 id, the same shape as the seed log's ids."""
     return "".join(secrets.choice(_ID_ALPHABET) for _ in range(16))
@@ -38,9 +42,13 @@ def new_id() -> str:
 class Coach:
     def __init__(self, paths: DataPaths, clock: Clock = datetime.now,
                  focus_picker: batch_mod.FocusPicker | None = None,
-                 cli: llm.ClaudeCLI | None = None, tag_fetcher: tags.TagFetcher | None = None):
+                 cli: llm.ClaudeCLI | None = None, tag_fetcher: tags.TagFetcher | None = None,
+                 auto_tags: bool = False):
         """cli=None disables every LLM feature (tests, or no CLI installed). When a cli is given
-        and no explicit focus_picker, batches ask the CLI to pick focus problems."""
+        and no explicit focus_picker, batches ask the CLI to pick focus problems.
+        auto_tags=True fetches LeetCode topic tags in the background automatically (see
+        auto_fetch_tags); off by default so tests never touch the network."""
+        self.auto_tags = auto_tags
         self.paths = paths
         self.clock = clock
         self.cli = cli
@@ -92,6 +100,7 @@ class Coach:
         new_state = decisions.apply(state, ev, self.now_ms())
         save_state(self.paths.coach_log, new_state)
         self._write_md(log, new_state)
+        self.auto_fetch_tags()  # a band change brings new untagged candidates
         return ev
 
     def _readiness(self, log: dict, state: CoachState,
@@ -173,10 +182,14 @@ class Coach:
             "focus_bar": state.band[1],
             "focus_why": ev.choice.why,
             "due_count": len(due),
-            "has_batch": bool(state.last_batch.get("items")),
+            "batch": self._batch_summary(log, state),
             "readiness_met": sum(c.met for c in ready),
             "readiness_total": len(ready),
         }
+
+    def _batch_summary(self, log: dict, state: CoachState) -> dict | None:
+        b = self._batch_view(log, self._load_batch(state))
+        return {"done": b["done_count"], "total": len(b["items"]), "complete": b["complete"]} if b else None
 
     def progress_view(self) -> dict:
         log = self._log()
@@ -207,15 +220,49 @@ class Coach:
     def entries(self) -> list[dict]:
         return stats.newest_first(self._log()["entries"])
 
+    # ---------- current batch (data/current_batch.json) ----------
+    def _load_batch(self, state: CoachState) -> dict:
+        """The stored batch, or {} if none. One-time migration: a batch saved by an older version
+        in app_state.last_batch is picked up (created_ts = start of its date)."""
+        if self.paths.current_batch.exists():
+            return store.load_json(self.paths.current_batch)
+        old = state.last_batch
+        if old.get("items"):
+            start = datetime.combine(date.fromisoformat(old["date"]), datetime.min.time())
+            return {**old, "created_ts": int(start.timestamp() * 1000)}
+        return {}
+
+    def _batch_view(self, log: dict, batch: dict) -> dict:
+        """Batch + per-item `done`: an item is done once an entry for the same problem (any name
+        variant, via normalize_slug) was logged at/after the batch was created."""
+        if not batch.get("items"):
+            return {}
+        since = batch.get("created_ts", 0)
+        logged = {normalize_slug(e["name"], e["url"], self.index)[0]
+                  for e in log["entries"] if e["ts"] >= since}
+        items = [{**i, "done": i["slug"] in logged} for i in batch["items"]]
+        done = sum(i["done"] for i in items)
+        return {**batch, "items": items, "done_count": done, "complete": done == len(items)}
+
     def current_batch(self) -> dict:
-        return self._state(self._log()).last_batch
+        log = self._log()
+        return self._batch_view(log, self._load_batch(self._state(log)))
 
     # ---------- mutations ----------
-    def make_batch(self, seed: int | None = None) -> dict:
-        """Generate a batch, record served slots (without overwriting), persist, return public view."""
+    def make_batch(self, seed: int | None = None, force: bool = False) -> dict:
+        """Generate a batch, record served slots (without overwriting), persist, return its view.
+
+        The current batch stays until every problem in it is logged: while some are unlogged this
+        raises BatchInProgress (unless force=True — API only, not offered in the UI).
+        Stored in data/current_batch.json (atomic write).
+        """
         with self.lock:
             log = self._log()
             state = self._state(log)
+            current = self._batch_view(log, self._load_batch(state))
+            if current and not current["complete"] and not force:
+                raise BatchInProgress(f"finish the current batch first ({current['done_count']}/"
+                                      f"{len(current['items'])} logged)")
             due = queue.due_items(self._queue(log), self.today())
             rng = random.Random(seed if seed is not None else self.now_ms())
             skills = self._evaluate(log, state).skills
@@ -226,12 +273,15 @@ class Coach:
                                            focus_rating=fs.rating if fs else None,
                                            unsettled={p for p, s in skills.items() if not s.passing})
             batch_mod.record_served(state, out)
-            state.last_batch = {"date": self.today().isoformat(),
-                                "items": [i.public() for i in out.items],
-                                "notes": out.notes, "reminder": out.reminder}
+            batch = {"date": self.today().isoformat(), "created_ts": self.now_ms(),
+                     "items": [i.public() for i in out.items],
+                     "notes": out.notes, "reminder": out.reminder}
+            store.save_json_atomic(self.paths.current_batch, batch)
+            state.last_batch = {}  # superseded by current_batch.json
             save_state(self.paths.coach_log, state)
             self._write_md(log, state)
-            return state.last_batch
+            self.auto_fetch_tags()
+            return self._batch_view(log, batch)
 
     def _tags(self) -> dict:
         return tags.load_cache(self.tag_fetcher.cache_path)
@@ -250,8 +300,29 @@ class Coach:
         cands.sort(key=lambda x: abs(x["rating"] - state.band[1]))
         return [x["slug"] for x in cands]
 
+    AUTO_TAG_LIMIT = 1000  # per background run; the band window holds ~600 candidates
+
+    def auto_fetch_tags(self) -> bool:
+        """Start a background tag fetch for uncached candidates if auto mode is on.
+
+        Called at startup and after every batch / log change. No-op (returns False) when auto
+        mode is off, a fetch is running, nothing is uncached, the state can't be read yet, or a
+        previous run was stopped by LeetCode (403/429) — it does not retry a block in the same
+        session; the UI's Retry (manual fetch) can. Never blocks the caller.
+        """
+        st = self.tag_fetcher.status
+        if not self.auto_tags or st.running or st.stopped_reason:
+            return False
+        try:
+            cache = self._tags()
+            todo = [s for s in self.tag_candidates() if s not in cache][: self.AUTO_TAG_LIMIT]
+        except store.StoreError:
+            return False
+        return bool(todo) and self.tag_fetcher.start(todo)
+
     def tags_status(self) -> dict:
         st = self.tag_fetcher.status.to_dict()
+        st["auto"] = self.auto_tags
         cache = self._tags()
         st["cached"] = len(cache)
         st["uncached_candidates"] = sum(1 for s in self.tag_candidates() if s not in cache)

@@ -119,3 +119,50 @@ def test_api_fetch_conflict_when_running(paths):
     fetcher.status.running = True
     c = TestClient(create_app(coach=Coach(paths, clock=lambda: NOW, tag_fetcher=fetcher)))
     assert c.post("/api/tags/fetch", json={}).status_code == 409
+
+
+# ---------- automatic mode ----------
+
+def auto_coach(paths, fake, **kw):
+    fetcher = tags.TagFetcher(paths.data_dir / "tags_cache.json", post=fake, sleep=lambda _: None)
+    return Coach(paths, clock=lambda: NOW, tag_fetcher=fetcher, auto_tags=True, **kw), fetcher
+
+
+def test_auto_fetch_starts_and_fills_cache(paths):
+    from test_api import RATINGS
+    fake = FakeLeetCode({r["slug"]: reply(["array"]) for r in RATINGS})
+    coach, fetcher = auto_coach(paths, fake)
+    assert coach.auto_fetch_tags() is True
+    fetcher.join(5)
+    st = coach.tags_status()
+    assert st["auto"] and st["cached"] > 0 and st["uncached_candidates"] == 0
+    assert coach.auto_fetch_tags() is False          # nothing left to fetch
+
+
+def test_auto_fetch_runs_after_a_batch(paths):
+    from test_api import RATINGS
+    fake = FakeLeetCode({r["slug"]: reply(["greedy"]) for r in RATINGS})
+    coach, fetcher = auto_coach(paths, fake)
+    coach.make_batch(seed=1)
+    fetcher.join(5)
+    assert fake.calls                                 # started by the batch, no click needed
+
+
+def test_auto_fetch_does_not_retry_after_a_block(paths):
+    from test_api import RATINGS
+    first = RATINGS[100]["slug"]
+    fake = FakeLeetCode({first: tags.TagFetchError("HTTP 429", fatal=True)})
+    coach, fetcher = auto_coach(paths, fake)
+    coach.auto_fetch_tags()
+    fetcher.join(5)
+    assert fetcher.status.stopped_reason
+    n = len(fake.calls)
+    assert coach.auto_fetch_tags() is False and len(fake.calls) == n
+
+
+def test_auto_off_by_default(paths):
+    fake = FakeLeetCode({})
+    fetcher = tags.TagFetcher(paths.data_dir / "tags_cache.json", post=fake, sleep=lambda _: None)
+    coach = Coach(paths, clock=lambda: NOW, tag_fetcher=fetcher)
+    assert coach.auto_fetch_tags() is False and not fake.calls
+    assert coach.tags_status()["auto"] is False

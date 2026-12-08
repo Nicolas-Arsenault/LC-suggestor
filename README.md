@@ -45,8 +45,9 @@ LC_DATA_DIR=/path/to/copy ./run.sh   # run against a copy of the data instead of
 **Claude Code CLI:** free-text logging and focus picks shell out to `claude -p` (your subscription, no API key).
 Without the CLI the app still works (form + random picks). Optional: `LC_CLAUDE_MODEL=<model> ./run.sh` to use a cheaper model.
 
-**Topic tags (optional, external):** Progress → *Fetch topic tags* pulls LeetCode tags for problems near your
-band (1 req/s, background, cached in `data/tags_cache.json`). It makes focus picks precise and filters exotic topics.
+**Topic tags (automatic, external):** the app fetches LeetCode topic tags for problems near your band in the
+background (1 request/second, cached in `data/tags_cache.json`; stops if LeetCode rate-limits it). Tags make focus
+picks precise and filter exotic topics. Turn it off with `LC_AUTO_TAGS=0 ./run.sh`.
 
 Open the URL: **Today** → *Start today's batch* → solve → **Log** → **Progress**.
 
@@ -87,12 +88,13 @@ All 10 milestones are built:
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.
+   The batch stays (saved in `data/current_batch.json`) until you've logged every problem in it; then *Start next batch*.
 2. Solve cold, using the pre-code gate and the trace ritual (shown under the batch).
 3. **Log** from a batch row. Describe it in plain words (the CLI fills the form) or *enter manually*, then **Save**.
    On a miss the re-solve is scheduled (3d → 7d → 16d).
 4. Stuck? **Debrief**: paste your code and where you got stuck. Optionally add the new reframe to your library.
 5. **Progress**: readiness checklist, pattern ratings, weaknesses, queue, entries (edit/delete),
-   and topic tags (optional fetch).
+   and topic tag status.
 
 **How focus and band move.** Every pattern has a rating on the problem-rating scale, from your results
 (harder problems and recent attempts count more; old pre-app history counts half). A pattern *passes* the band

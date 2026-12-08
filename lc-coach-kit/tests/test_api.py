@@ -106,11 +106,11 @@ def test_batch_has_no_labels_and_records_served(client, paths):
     b = client.post("/api/batch", params={"seed": 3}).json()
     assert b["items"][0]["resolve"] is True and b["items"][0]["title"] == "Happy Students"
     for item in b["items"]:
-        assert set(item) == {"slug", "title", "rating", "url", "resolve"}
+        assert set(item) == {"slug", "title", "rating", "url", "resolve", "done"}
     served = json.loads(paths.coach_log.read_text())["app_state"]["served"]
     assert {i["slug"] for i in b["items"]} == set(served)
     assert client.get("/api/batch").json() == b
-    b2 = client.post("/api/batch", params={"seed": 4}).json()
+    b2 = client.post("/api/batch", params={"seed": 4, "force": True}).json()
     new1 = {i["slug"] for i in b["items"] if not i["resolve"]}
     new2 = {i["slug"] for i in b2["items"] if not i["resolve"]}
     assert not new1 & new2                               # no repeats across batches
@@ -183,3 +183,41 @@ def test_batch_uses_cli_focus_picker(paths):
     focus_label = c.get("/api/today").json()["focus_label"]
     assert cli.prompts and f'"{focus_label}"' in cli.prompts[0]
     assert len([i for i in b["items"] if not i["resolve"]]) == 6
+
+
+def test_batch_stays_until_every_problem_is_logged(client, paths):
+    b = client.post("/api/batch", params={"seed": 5}).json()
+    assert paths.current_batch.exists() and b["done_count"] == 0 and not b["complete"]
+    assert client.get("/api/today").json()["batch"] == {"done": 0, "total": len(b["items"]), "complete": False}
+    r = client.post("/api/batch", params={"seed": 6})
+    assert r.status_code == 409 and "finish the current batch" in r.json()["detail"]
+    for i, item in enumerate(b["items"]):
+        # log via the URL for one, the title for the others (any name variant counts)
+        name = item["url"] if i == 0 else item["title"]
+        client.post("/api/entries", json={"name": name, "solved": True})
+        cur = client.get("/api/batch").json()
+        assert cur["done_count"] == i + 1 and cur["items"][i]["done"]
+    assert client.get("/api/batch").json()["complete"]
+    nxt = client.post("/api/batch", params={"seed": 7})
+    assert nxt.status_code == 200 and nxt.json()["done_count"] == 0
+
+
+def test_logs_before_the_batch_do_not_count(client):
+    # the old Happy Students miss (logged before) is a re-solve item: not done until re-logged
+    b = client.post("/api/batch", params={"seed": 3}).json()
+    hs = next(i for i in b["items"] if i["slug"] == "happy-students")
+    assert hs["resolve"] and not hs["done"]
+
+
+def test_legacy_last_batch_is_migrated(paths):
+    coach = json.loads(paths.coach_log.read_text())
+    coach["app_state"] = {"band": [1600, 1750], "band_since_ts": 0, "focus": "greedy_exchange",
+                          "focus_since_ts": 0, "last_batch": {"date": "2026-12-20", "notes": [],
+                          "items": [{"slug": "p150", "title": "Problem 150", "rating": 1650,
+                                     "url": "https://leetcode.com/problems/p150/", "resolve": False}]}}
+    paths.coach_log.write_text(json.dumps(coach))
+    c = TestClient(create_app(coach=Coach(paths, clock=lambda: NOW)))
+    assert c.get("/api/batch").json()["items"][0]["slug"] == "p150"
+    assert c.post("/api/batch").status_code == 409
+    c.post("/api/entries", json={"name": "Problem 150", "solved": True})
+    assert c.get("/api/batch").json()["complete"]
