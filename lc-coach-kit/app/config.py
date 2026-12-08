@@ -82,6 +82,16 @@ class DataPaths:
         return self.data_dir / "lc_catalog.json"
 
     @property
+    def classifications(self) -> Path:
+        """Problem → subpattern classification cache (app/classify.py); git-ignored."""
+        return self.data_dir / "classifications.json"
+
+    @property
+    def estimate_calibration(self) -> Path:
+        """Calibration written by `python -m app.estimate --benchmark` (overrides EstimateConfig)."""
+        return self.data_dir / "estimate_calibration.json"
+
+    @property
     def estimates(self) -> Path:
         """Estimated ratings for unrated hot problems (app/estimate.py); git-ignored."""
         return self.data_dir / "estimated_ratings.json"
@@ -104,6 +114,16 @@ class SkillConfig:
     history_weight: float = 0.5
     redo_weight: float = 0.5
     messy_score: float = 0.5
+    # Time-aware scoring (user, 2026-12-08): a clean solve over the target time scores
+    # over_time_score instead of 1. Target = target_minutes_low below time_split_rating, else
+    # target_minutes_high (interviews give ~20 min per medium, ~30 for a hard one). No time → 1.
+    over_time_score: float = 0.75
+    target_minutes_low: int = 20
+    target_minutes_high: int = 30
+    time_split_rating: int = 1800
+    # A pattern rated ≥ the bar but missing key subpatterns isn't passing; its focus priority uses
+    # at least this many points per missing key subpattern as its gap (coverage.py).
+    coverage_gap_per_sub: int = 25
     min_attempts: int = 5
     focus_window: int = 100
     near_margin: int = 100
@@ -259,8 +279,15 @@ class EstimateConfig:
     - CLI refinement: cli_chunk problems per Claude CLI call, with anchors known ratings for
       calibration; the answer is clamped to data ± cli_max_shift and to [rating_min, rating_max].
       cli_max_errors consecutive failed calls stop the background job.
-    - skill_weight: an attempt on a problem with an estimated rating counts × this in pattern
-      ratings (the outcome is real, its difficulty is uncertain).
+    - Calibration (measured 2026-12-08 by `python -m app.estimate --benchmark`, on the 60 newest
+      rated problems, which the CLI can't have memorized; on 60 OLD rated problems the CLI was off by
+      only ±7, i.e. it recalled published ratings, so that set is useless for calibration):
+      data alone MAE 154, CLI alone (median of 3) 149, blend 0.8·CLI + 0.2·data + bias → MAE 130.
+      final = calib_weight_cli·cli + (1 − w)·data + calib_bias[difficulty]  (negative bias: both
+      sources rate problems too high). `data/estimate_calibration.json`, written by a new
+      benchmark run, overrides these values.
+    - Skill weight: an attempt on an estimated problem counts × 1/(1 + (mae/200)²), clamped to
+      [0.5, 1] (mae 130 → 0.70): the outcome is real, its difficulty is uncertain.
     """
     difficulties: tuple[str, ...] = ("MEDIUM", "HARD")
     cli_chunk: int = 25
@@ -269,10 +296,27 @@ class EstimateConfig:
     cli_max_errors: int = 3
     rating_min: int = 800
     rating_max: int = 3200
-    skill_weight: float = 0.75
+    calib_weight_cli: float = 0.8
+    calib_bias: tuple[tuple[str, int], ...] = (("MEDIUM", -39), ("HARD", -109))
+    calib_mae: int = 130
+    calib_note: str = "measured 2026-12-08 on the 60 newest rated problems"
 
 
 ESTIMATE = EstimateConfig()
+
+
+@dataclass(frozen=True)
+class CoverageConfig:
+    """Subpattern coverage (app/coverage.py).
+    key_share: key subpatterns = the hottest ones holding ≥ this share of the pattern's heat.
+    window_days: a cold-clean on-time solve covers its subpattern for this long.
+    maintenance_days: a passing pattern untouched this long gets one tail slot."""
+    key_share: float = 0.8
+    window_days: int = 45
+    maintenance_days: int = 21
+
+
+COVERAGE = CoverageConfig()
 
 
 @dataclass(frozen=True)

@@ -61,8 +61,21 @@ Refresh by hand: `.venv/bin/python -m app.heat data --force`.
 **Classic problems get estimated ratings:** zerotrac rates contest problems only, so classics like LRU Cache had no
 rating and were never served. The app estimates a rating for the ~600 unrated problems big tech asks. It starts from
 difficulty + acceptance rate, then the Claude CLI refines it in the background (turn that off with
-`LC_AUTO_ESTIMATES=0`). Estimated ratings show as `~1720`. They never go into your log, and attempts on them count at
-0.75 weight in pattern ratings. Premium-only problems are served (`BatchConfig.serve_premium`).
+`LC_AUTO_ESTIMATES=0`). The final rating blends both, and is accurate to about ±130, measured on problems Claude
+can't have memorized (`.venv/bin/python -m app.estimate --benchmark` re-measures it). Estimated ratings show as
+`~1720`. They never go into your log, and attempts on them count at 0.7 weight in pattern ratings.
+
+**Every problem is classified (Claude CLI, background):** into a pattern and one of ~100 subpatterns (e.g. Heap ›
+Two heaps). Your ratings follow what each problem actually drills, not the topics you happened to type. The Log
+form shows the classification and lets you correct it. There's a new pattern, *Ad-hoc / observation*, for problems
+with no named technique (core from band top 1750). Turn the classifier off with `LC_AUTO_CLASSIFY=0`.
+
+**Speed counts:** a clean solve over the interview time budget (20 min below 1800, 30 min from 1800) scores 0.75
+instead of 1. Log your minutes.
+
+**Coverage:** a pattern passes only when its key subpatterns (the variants big tech asks most, covering 80% of its
+asks) each have a clean, on-time cold solve in the last 45 days. Focus problems aim at the missing ones first, and a
+pattern you haven't touched in 3 weeks gets a maintenance problem. Progress shows the checklist. Premium-only problems are served (`BatchConfig.serve_premium`).
 
 Open the URL: **Today** → *Start today's batch* → solve → **Log** → **Progress**.
 
@@ -104,6 +117,9 @@ All milestones so far are built:
 14. goal 1800–2000, interview-type only
 15. big-tech heat: recency-weighted company frequencies drive batches and focus
 16. LeetCode catalog + estimated ratings: classic interview problems can be served
+17. measured, calibrated estimates (±130)
+18. subpattern taxonomy + CLI classification drive ratings and focus picks
+19. time-aware scoring + subpattern coverage gate passing; maintenance slot
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.

@@ -23,6 +23,9 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
 | `app/catalog.py` | LeetCode problem list (difficulty, acceptance, premium, tags) in ~42 paged requests. |
 | `app/estimate.py` | Estimated ratings for unrated hot problems: data fit + background Claude CLI refinement. |
+| `app/taxonomy.py` | Pattern → subpattern table (the variants big tech asks); subpattern labels double as log topics. |
+| `app/classify.py` | Claude CLI classifies problems into (pattern, subpattern), cached; background job. |
+| `app/coverage.py` | Key subpatterns (by heat), coverage from cold-clean on-time solves, focus targets, maintenance. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
 | `app/bootstrap.py` | First-run setup for `./run.sh`: creates missing data files, downloads public ratings once. |
@@ -357,6 +360,75 @@ company, the combined big-tech signal, recency-weighted). The static `PATTERN_FR
   problems are rated. *Estimated ratings* (below) fixed this.
 - **UI:** Progress says whether ratings are weighted by big-tech data (count and date) or by the built-in table.
 
+## Classification (`taxonomy.py`, `classify.py`) — what each attempt drilled
+**Why (user, 2026-12-08):** pattern ratings came only from the topics you typed, so a missing or wrong topic skewed
+them. LeetCode tags can't see intervals, ad-hoc observations or any subpattern either.
+- **Taxonomy:** every pattern has 1–6 subpatterns (ids `pattern/name`), ~100 in total.
+  - New pattern **Ad-hoc / observation**: invariant/parity, contribution counting, constructive, reduce to
+    sort/count, simulation shortcut, math-lite.
+  - It's core from bar 1750, with a static frequency of 8 (≈ greedy), because no LeetCode tag measures it.
+  - The label of a subpattern is also a valid log topic ("Two heaps" → heap).
+  - Changing the table changes `TAXONOMY_VERSION`, which re-classifies everything.
+- **Classifier:** `llm.classify_problems`, 30 problems per call, ~19 s per call.
+  - Input: slug, title, difficulty and LeetCode tags.
+  - Output: 1–2 subpattern ids, constrained by a JSON-schema enum. The prompt says to classify by the core
+    insight, use ad-hoc only when no named technique applies, and put intervals under intervals even when
+    tagged array/sorting.
+- **Background job:** the `Classifier` saves after every chunk and stops after 3 failed calls in a row. It starts
+  with the server and after every log change. Off switch: `LC_AUTO_CLASSIFY=0`.
+- **Targets, in order:** every logged problem (by slug, or by title for unrated classics), then the problems
+  big tech asked (hottest first), then candidates within ±150 of the band. That was 2,196 problems
+  (~74 calls) on 2026-12-08. After that, only new candidates.
+- **Cache:** `data/classifications.json` holds `{_version, items: {slug: [{subpattern}]}}`. Invalid ids are dropped,
+  and an outdated version counts as empty.
+- **Real check:** a 30-problem sample of hot problems was all plausible: Meeting Rooms II → overlap count, Find
+  Median → two heaps, Sliding Window Maximum → monotonic deque, Koko → binary search on answer.
+  `python -m app.classify --check` reports agreement with LeetCode tags, ignoring the catch-all array tag.
+- **Attempts:** `Coach.attempt_pairs(entry)` decides what an attempt drilled, in this order:
+  1. a subpattern you picked or typed in the Log form
+  2. the problem's classification
+  3. your plain topics, while the problem isn't classified yet
+  - Pattern ratings and decisions use it (`rate_patterns(patterns_of=…)`).
+  - **Breaking change:** your old topics no longer decide the pattern of a classified problem. You can still
+    override it by picking a subpattern.
+  - Not changed: the LLM digest's live fail-rates (`stats.pattern_stats`) still use logged topics.
+- **Batches:** a problem's patterns come from its classification first, then its tags
+  (`batch.patterns_of(slug, tags, classes)`). That fixes focus slots for intervals and ad-hoc, which have no
+  LeetCode tag.
+- **Log form:** "What it drilled" shows the classification (`GET /api/classification?name=&url=`) and a subpattern
+  picker grouped by pattern. A pick is saved as a topic; the schema is unchanged.
+
+## Time-aware scoring (`skill.outcome_score`)
+**Why (user, 2026-12-08):** a clean 40-minute solve counted the same as a clean 15-minute one.
+- **Score:** clean and on time = 1 · clean but over time = 0.75 · solved but messy = 0.5 · miss = 0.
+- **On time:** ≤ 20 min below 1800, ≤ 30 min from 1800 (`SkillConfig.target_minutes_*`). The problem's rating is
+  the logged one, else the estimate. An entry with no time counts as on time.
+- **Breaking change:** clean but slow solves now raise a pattern's rating less.
+
+## Subpattern coverage (`coverage.py`)
+**Why (user, 2026-12-08):** a pattern could pass without its harder variants, e.g. Heap without two heaps.
+- **Key subpatterns:** a pattern's hottest subpatterns, taken in order until they hold ≥ 80% of its big-tech heat.
+  The heat comes from classified problems with heat > 0; a problem with 2 subpatterns splits its heat.
+  A pattern with no classified hot problems has no key subpatterns, so coverage can't block it before the
+  classifier has run.
+- **Covered:** a cold (core/stretch), clean, on-time solve of a problem in that subpattern within the last 45 days.
+  Re-solves don't cover, because they repeat a known problem.
+- **Passing:** rating ≥ bar, ≥ 5 attempts, **and** no key subpattern missing (`PatternSkill.missing`).
+  - A pattern blocked only by coverage keeps a focus priority of ≥ 25 points per missing key subpattern ×
+    interview weight.
+  - The focus line says what is left, e.g. "1780 ≥ 1750, still to cover: Two heaps".
+- **Batches:**
+  - Focus slot *i* aims at the *i*-th focus target: uncovered key subpatterns (hottest first), then covered key
+    ones (oldest first), then the rest. It falls back to any problem of the focus pattern, still within the
+    focus pattern's edge window `[S, S+100]`.
+  - **Maintenance:** when a passing core pattern hasn't been touched in ≥ 21 days, one tail slot goes to a band
+    problem of that pattern (the longest-untouched pattern first). The batch notes say a maintenance problem
+    is included, without saying which one.
+- **Progress:** a *Subpattern coverage* section lists each pattern's subpatterns with ⭐ for key ones, ✓/○ with the
+  date, and the share of asks. The focus pattern is expanded.
+- **Config:** `CoverageConfig` (`key_share` 0.8, `window_days` 45, `maintenance_days` 21);
+  `SkillConfig.coverage_gap_per_sub` 25.
+
 ## LeetCode catalog (`catalog.py`)
 - **What:** LeetCode's problem-list GraphQL query (`questionList`, 100 per page, 1 request/second, ~42 requests).
   It returns slug, title, number, difficulty, acceptance rate, premium flag and topic tags for every public
@@ -385,6 +457,28 @@ company, the combined big-tech signal, recency-weighted). The static `PATTERN_FR
   of Islands 1603 → 1450, Trapping Rain Water 2129 → 1860, Merge k Sorted Lists 2181 → 1781. LRU Cache stayed
   at 1720.
   - The prompt says only that the data estimate is least reliable for classics, without suggesting a direction.
+- **Measured accuracy (2026-12-08, `python -m app.estimate --benchmark`):**
+  - **No better source exists.** zerotrac, clist.by and their forks all derive ratings from contest results.
+    No public dataset rates non-contest problems.
+  - **Richer data model, rejected.** Likes/dislikes, submission count, problem age, tag/hint count and the mean
+    rating of LeetCode's "similar questions" were tried as ridge-regression features, using a temporal holdout
+    (train #1300+, test #746–1299). None beat acceptance-rate-only for MEDIUM (MAE 165–256 vs 172). Age-based
+    models extrapolate badly. The catalog still stores those fields (`likes`, `dislikes`, `submissions`,
+    `hints`, `similar`) for later use.
+  - **CLI benchmark:** 120 held-out rated problems, asked 3× each, with fit and anchors excluding all of them.
+    | Set | data | CLI | CLI median-of-3 | blend |
+    |---|---|---|---|---|
+    | 60 oldest rated | 168 | **7** | 6 | — |
+    | 60 newest rated | 154 | 151 | 149 | **130** |
+  - **The CLI memorized** published zerotrac ratings of old problems (±7), so the old set can't measure it.
+    The newest set can't be memorized, so calibration uses only that set.
+    - Repeats agree closely (mean spread 24), so production asks once.
+    - Both sources rate problems too high: bias −39 for MEDIUM, −109 for HARD.
+  - **Production:** `rating = 0.8·CLI + 0.2·data + bias[difficulty]`, accurate to about ±130
+    (`EstimateConfig.calib_*`, overridden by `data/estimate_calibration.json` from a new benchmark run).
+    An attempt on an estimated problem counts × `1/(1 + (mae/200)²)` = 0.70 in pattern ratings.
+  - **Decision rule:** the plan said to keep estimated problems out of the band probe above ±150. ±130 is below
+    that, so they serve normally. Classics can't be checked directly, so ±130 is the best available measure.
 - **File:** `data/estimated_ratings.json` holds `{fit, items: {slug: {title, difficulty, rating, data, source}}}`.
   - `Coach` recomputes the data estimates at startup and keeps CLI values already obtained (re-clamped).
 - **Use:**
@@ -393,8 +487,8 @@ company, the combined big-tech signal, recency-weighted). The static `PATTERN_FR
   - Batches serve estimated problems like rated ones. The UI shows `~1720`.
   - **The log stores real ratings only:** a logged estimated problem keeps `rating: null`. The batch's Log link
     doesn't pre-fill the estimate either.
-  - Pattern ratings look the estimate up (`skill.rate_patterns(estimated=…)`) and weigh that attempt × 0.75:
-    the outcome is real, but the difficulty is uncertain.
+  - Pattern ratings look the estimate up: `skill.rate_patterns(estimated=…)` returns (rating, weight), and the
+    weight comes from the measured error. The outcome is real, but the difficulty is uncertain.
 - **Premium:** `BatchConfig.serve_premium = True`, because the user has LeetCode Premium. Set it to `False` to skip
   premium-only problems (catalog `paid` flag).
 - **Progress** shows `N contest-rated + M estimated (~), K refined by Claude`, plus the refinement progress.

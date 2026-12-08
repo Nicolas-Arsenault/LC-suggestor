@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .store import load_json
+from .taxonomy import pattern_of, sub_from_topic
 
 # Canonical pattern keys (match lc-coach-log.json pattern_status where one exists) → label.
 PATTERNS: dict[str, str] = {
@@ -46,6 +47,7 @@ PATTERNS: dict[str, str] = {
     "greedy_exchange": "Greedy / exchange",
     "bit_manipulation": "Bit manipulation",
     "design_lld": "Design",
+    "adhoc_observation": "Ad-hoc / observation",
     "other": "Other",
 }
 
@@ -60,6 +62,8 @@ PATTERN_FREQUENCY: dict[str, float] = {
     "bit_manipulation": 5, "design_lld": 4, "union_find": 3, "backtracking": 3,
     "linked_list": 3, "topo_sort": 2, "tries": 2, "dp_knapsack": 2, "dp_subsequence_LIS": 2,
     "dp_interval": 1, "dp_bitmask": 1, "shortest_path": 3, "other": 0,
+    # no LeetCode tag measures it; Google/Meta lean on greedy/ad-hoc (user, 2026-12-08), so ≈ greedy
+    "adhoc_observation": 8,
 }
 
 # Lower-cased free-text topic → pattern key. Covers all 22 topics in the seed log plus
@@ -118,6 +122,10 @@ TOPIC_TO_PATTERN: dict[str, str] = {
     "bitmask dp": "dp_bitmask",
     "design": "design_lld",
     "bit manip": "bit_manipulation",
+    "ad-hoc": "adhoc_observation",
+    "adhoc": "adhoc_observation",
+    "observation": "adhoc_observation",
+    "constructive": "adhoc_observation",
 }
 
 
@@ -136,11 +144,20 @@ CORE_PATTERNS = [
 # DROPPED by the interview filter (batch.DROP_TAGS).
 ADVANCED_PATTERNS = ["dp_knapsack", "dp_subsequence_LIS", "dp_interval", "dp_bitmask", "shortest_path"]
 ADVANCED_FROM_BAR = 1850  # band top ≥ this (band contains 1800+ problems) → advanced patterns are core
+# Ad-hoc / observation problems (no named technique) are what Google/Meta increasingly ask; they
+# become core once the bar reaches 1750, where they start to appear in numbers (user plan 2026-12-08).
+ADHOC_FROM_BAR = 1750
 
 
 def core_patterns(band: list[int]) -> list[str]:
-    """Core pattern keys for a band: the 19 base patterns, plus ADVANCED_PATTERNS from 1800+."""
-    return CORE_PATTERNS + ADVANCED_PATTERNS if band[1] >= ADVANCED_FROM_BAR else list(CORE_PATTERNS)
+    """Core pattern keys for a band: the 19 base patterns, + adhoc_observation from bar 1750,
+    + ADVANCED_PATTERNS from bar 1850."""
+    out = list(CORE_PATTERNS)
+    if band[1] >= ADHOC_FROM_BAR:
+        out.append("adhoc_observation")
+    if band[1] >= ADVANCED_FROM_BAR:
+        out += ADVANCED_PATTERNS
+    return out
 
 # Meta topics mark HOW an attempt was done, not WHAT pattern it drilled — skipped by pattern stats.
 # "Mock" = a timed talk-aloud mock interview (readiness criterion 5).
@@ -152,7 +169,11 @@ def is_mock(entry: dict) -> bool:
 
 
 def topic_to_pattern(topic: str) -> str:
-    """Map one free-text topic to a pattern key (case/whitespace-insensitive). Unknown → 'other'."""
+    """Map one free-text topic to a pattern key (case/whitespace-insensitive). A subpattern label
+    ("Two heaps", taxonomy.py) maps to its parent pattern. Unknown → 'other'."""
+    sid = sub_from_topic(topic)
+    if sid:
+        return pattern_of(sid)
     return TOPIC_TO_PATTERN.get(topic.strip().lower(), "other")
 
 

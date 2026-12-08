@@ -129,6 +129,7 @@ function entryForm(initial, onSave, saveLabel = "Save") {
       topics: f.topics.value.split(",").map((s) => s.trim()).filter((t) => t && t.toLowerCase() !== "mock"),
     };
     if (f.mock.checked) fields.topics.push("Mock");  // readiness criterion 5
+    if (f.sub.value && !fields.topics.includes(f.sub.value)) fields.topics.push(f.sub.value);  // overrides the classification
     const btn = form.querySelector("button[type=submit]");
     btn.disabled = true;
     try { await onSave(fields); } catch (err) { form.append(errorBox(err)); } finally { btn.disabled = false; }
@@ -149,12 +150,38 @@ function entryForm(initial, onSave, saveLabel = "Save") {
         checked: (v.topics || []).some((t) => t.toLowerCase() === "mock") })), "Timed mock")),
     h("label", {}, "Fail tag"),
     (f.reason = h("select", {}, REASONS.map(([val, txt]) => h("option", { value: val, selected: val === v.reason }, txt)))),
+    h("label", {}, "What it drilled"),
+    (f.subInfo = h("p", { class: "muted small" }, "…")),
+    (f.sub = h("select", {}, h("option", { value: "" }, "Use the classification"))),
     h("label", {}, "Topics (comma-separated)"),
     (f.topics = h("input", { value: (v.topics || []).filter((t) => t.toLowerCase() !== "mock").join(", ") })),
     h("label", {}, "Note"), (f.note = h("textarea", {}, v.note || "")),
     input("url", { type: "hidden" }),
     h("button", { class: "primary", type: "submit" }, saveLabel),
   );
+  // Classification (Claude CLI, background): shown so a wrong one can be corrected. A pick is
+  // saved as a subpattern topic (e.g. "Two heaps"), which wins over the classification.
+  const loadClass = async () => {
+    const name = f.name.value.trim();
+    if (!name) { f.subInfo.textContent = "Enter the problem to see how it's classified."; return; }
+    try {
+      const c = await api(`/api/classification?name=${encodeURIComponent(name)}&url=${encodeURIComponent(f.url.value)}`);
+      f.subInfo.textContent = c.classified.length
+        ? "Classified as: " + c.classified.map((x) => `${x.pattern_label} › ${x.label}`).join(" + ")
+        : "Not classified yet: your topics are used. Pick a subpattern to be precise.";
+      if (f.sub.options.length === 1) {
+        const chosen = (v.topics || []).map((t) => t.toLowerCase());
+        c.menu.forEach((g) => f.sub.append(h("optgroup", { label: g.pattern_label },
+          g.subpatterns.map((s) => h("option", { value: s, selected: chosen.includes(s.toLowerCase()) }, s)))));
+        // a subpattern topic lives in the picker only, so changing the pick can't leave a stale one
+        const labels = new Set(c.menu.flatMap((g) => g.subpatterns.map((s) => s.toLowerCase())));
+        f.topics.value = f.topics.value.split(",").map((t) => t.trim())
+          .filter((t) => t && !labels.has(t.toLowerCase())).join(", ");
+      }
+    } catch (err) { f.subInfo.textContent = ""; }
+  };
+  f.name.addEventListener("change", loadClass);
+  loadClass();
   return form;
 }
 
@@ -232,12 +259,24 @@ async function showProgress() {
         ? `Weighted by what big tech asked recently: ${p.heat.problems} problems, data from ${p.heat.fetched}.`
         : "Weighted by built-in topic frequencies (big-tech data not downloaded yet: it refreshes on ./run.sh)."),
       h("p", { class: "muted small" }, p.ratings.estimated
-        ? `${p.ratings.rated} contest-rated problems + ${p.ratings.estimated} big-tech problems with an estimated rating (~), ${p.ratings.refined} refined by Claude${p.ratings.refining.running ? ` · refining ${p.ratings.refining.done}/${p.ratings.refining.total}…` : ""}${p.ratings.refining.stopped_reason ? ` · ${p.ratings.refining.stopped_reason}` : ""}.`
+        ? `${p.ratings.rated} contest-rated problems + ${p.ratings.estimated} big-tech problems with an estimated rating (~), ${p.ratings.refined} refined by Claude, accurate to about ±${p.ratings.accuracy} (${p.ratings.accuracy_note})${p.ratings.refining.running ? ` · refining ${p.ratings.refining.done}/${p.ratings.refining.total}…` : ""}${p.ratings.refining.stopped_reason ? ` · ${p.ratings.refining.stopped_reason}` : ""}.`
         : `${p.ratings.rated} contest-rated problems (unrated classics need the LeetCode problem list: it downloads on ./run.sh).`),
       h("div", { class: "chips" }, p.patterns.map((x) =>
         h("span", { class: `chip ${x.state}${x.pattern === p.focus ? " focus" : ""}`,
                     title: `${x.attempts} attempts · fail ${pct(x.fail_rate)} · ${x.state}` },
           `${x.label} · ${x.rating}`)))),
+    h("section", {},
+      h("h1", {}, "Subpattern coverage"),
+      h("p", { class: "muted small" }, "A pattern passes only once its key (⭐) subpatterns have a clean, on-time cold solve in the last 45 days. Key = the variants big tech asks most."),
+      p.patterns.filter((x) => x.subs && x.subs.length).map((x) => {
+        const key = x.subs.filter((s) => s.key);
+        const done = key.filter((s) => s.covered).length;
+        return h("details", { open: x.pattern === p.focus },
+          h("summary", {}, `${x.label} · ${key.length ? `${done}/${key.length} key covered` : "not classified yet"}`),
+          h("ul", { class: "plain" }, x.subs.map((s) => h("li", {},
+            h("span", { class: s.covered ? "ok" : "" }, `${s.key ? "⭐ " : ""}${s.covered ? "✓" : "○"} ${s.label}`),
+            h("span", { class: "muted" }, `${s.share ? Math.round(s.share * 100) + "% of asks" : ""}${s.covered ? " · " + s.covered : ""}`)))));
+      })),
     h("section", {},
       h("h1", {}, live ? "Weakness buckets (since baseline)" : "Weakness buckets (history)"),
       bucketBar(live ? p.buckets_live : p.buckets_history)),
