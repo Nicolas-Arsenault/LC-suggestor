@@ -1,0 +1,41 @@
+# LC Suggestor — local LeetCode coaching tool
+
+A local, single-user tool that picks weakness-weighted LeetCode practice batches, tracks
+patterns, schedules spaced re-solves, and runs AI debriefs via the Claude Code CLI.
+It is being built in small milestones — see **Status** below.
+
+## Privacy: what is (not) in this repo
+The repo is public. Personal data and the original coaching-kit prompts are **git-ignored**
+and live only on your machine (see `.gitignore`):
+- `lc-coach-kit/data/*.json` (your tracker `lc-log.json`, `lc-coach-log.json`, the ratings dump),
+  except the blank template `lc-coach-kit/data/lc-log.example.json`
+- `lc-coach-kit/data/*.md`, `SPEC.md`, `build_prompt.md`, the kit `README.md`
+- `lc-coach-kit/data/backups/`
+
+To start fresh, copy the template: `cp lc-coach-kit/data/lc-log.example.json lc-coach-kit/data/lc-log.json`.
+
+## Setup & tests
+```bash
+cd lc-coach-kit
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/pytest -q
+```
+Tests use synthetic fixtures in a temp dir and never touch `data/`. A few "real-data sanity"
+tests run against a temp *copy* of your private `data/` files and are skipped when absent.
+
+**CI:** `.github/workflows/ci.yml` runs `pytest` on Python 3.12 and 3.14 for every pull request
+and every push to `main`. The private data isn't in the repo, so the real-data tests are skipped in CI.
+There is no CD step: this is a local app with no deploy target.
+
+## Where state lives
+- `lc-coach-kit/data/lc-log.json` — **canonical history** (schema: version 1, `settings`, `entries`).
+  Written atomically; backed up once per day to `data/backups/lc-log.<date>.json` before writes.
+- `lc-coach-kit/data/lc-coach-log.json` — derived cache; if it disagrees with `lc-log.json`, the log wins.
+
+## Status
+| Milestone | State |
+|---|---|
+| 1. Storage + import (`app/store.py`, `app/patterns.py`) | done |
+| 2. Stats · 3. Decisions · 4. Re-solve queue · 5. Batch · 6. API+UI · 7. CLI · 8. Debrief · 9. Tags · 10. Readiness | pending |
+
+Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).
