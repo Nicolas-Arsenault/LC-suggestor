@@ -98,8 +98,14 @@ class Batch:
     reminder: str = REPORT_REMINDER
 
 
-def patterns_of(slug: str, tags: Tags) -> set[str] | None:
-    """Pattern keys for a problem from cached tags; None when the problem isn't cached."""
+Classes = dict[str, list[tuple[str, str | None]]]  # slug → [(pattern, subpattern)] (classify.py)
+
+
+def patterns_of(slug: str, tags: Tags, classes: Classes | None = None) -> set[str] | None:
+    """Pattern keys for a problem: its CLI classification when there is one (it sees intervals,
+    ad-hoc and the real technique), else its LeetCode tags; None when neither knows it."""
+    if classes and slug in classes:
+        return {p for p, _ in classes[slug]}
     if slug not in tags:
         return None
     return {TAG_TO_PATTERN[t] for t in tags[slug] if t in TAG_TO_PATTERN}
@@ -138,7 +144,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                    coach: dict | None = None, focus_picker: FocusPicker | None = None,
                    focus_rating: float | None = None, unsettled: set[str] | None = None,
                    heat: Heat | None = None, freq: dict[str, float] | None = None,
-                   premium: set[str] | None = None,
+                   premium: set[str] | None = None, classes: Classes | None = None,
                    cfg: BatchConfig = BATCH, kcfg: SkillConfig = SKILL, hcfg: HeatConfig = HEAT) -> Batch:
     """Compose one batch. Raises nothing for thin data: it returns fewer items plus a note.
 
@@ -209,13 +215,13 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
 
     # --- focus slots: at the focus pattern's own level ---
     focus = state.focus
-    tagged_focus = [c for c in focus_pool if focus in (patterns_of(c["slug"], tags) or set())]
+    tagged_focus = [c for c in focus_pool if focus in (patterns_of(c["slug"], tags, classes) or set())]
     remaining = n_focus
     k = edge_first(tagged_focus, f_lo, f_hi, remaining, "focus", hot)
     focus_tagged = k
     remaining -= k
     if remaining and focus_picker:
-        unknown = [c for c in focus_pool if patterns_of(c["slug"], tags) is None and c["slug"] not in taken]
+        unknown = [c for c in focus_pool if patterns_of(c["slug"], tags, classes) is None and c["slug"] not in taken]
         sample = rng.sample(unknown, min(len(unknown), 40))
         try:
             picked = [s for s in focus_picker(sample, focus, remaining) if s in {c["slug"] for c in sample}]
@@ -235,7 +241,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
 
     # --- mixed tail: in the band, weighted toward asked-topic frequency and unsettled patterns ---
     def tail_weight(c: dict) -> float:
-        pats = patterns_of(c["slug"], tags)
+        pats = patterns_of(c["slug"], tags, classes)
         if not pats:
             return 5.0 * hot(c)  # unknown → neutral weight
         w = (1.0 + max(freq.get(p, 0) for p in pats)) * hot(c)

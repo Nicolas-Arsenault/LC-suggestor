@@ -276,6 +276,47 @@ Return one rating per slug, slugs exactly as written."""
     return out
 
 
+# ---------------------------------------------------------------- classification (classify.py)
+
+def _classify_schema() -> dict:
+    from .taxonomy import SUBPATTERNS
+    return {"type": "object", "properties": {"problems": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"slug": {"type": "string"},
+                       "subpatterns": {"type": "array", "items": {"type": "string", "enum": sorted(SUBPATTERNS)}}},
+        "required": ["slug", "subpatterns"]}}},
+        "required": ["problems"]}
+
+
+def classify_problems(cli: ClaudeCLI, items: list[dict]) -> dict[str, list[dict]]:
+    """Classify problems ({slug, title, difficulty, tags}) into 1–2 taxonomy subpatterns each.
+    Returns {slug: [{"subpattern": id}]} for asked slugs only; taxonomy.valid_pairs validates ids.
+    Raises LLMError on failure."""
+    from .taxonomy import SUBPATTERNS
+    menu = "\n".join(f"{sid} = {label}" for sid, label in SUBPATTERNS.items())
+    lines = "\n".join(f"{i['slug']} | {i['title']} | {i.get('difficulty') or '?'} | tags: {', '.join(i.get('tags') or []) or '-'}"
+                      for i in items)
+    prompt = f"""Classify each LeetCode problem by the technique an interviewer expects in the optimal solution.
+Give 1 subpattern id (2 only if the solution truly needs both, primary first), from this list only:
+{menu}
+
+Rules: classify by the core insight, not by surface tags ("array"/"string" tags say little). Use an
+adhoc_observation/* id only when no named technique applies and the key is an observation. Interval
+problems (merging, overlaps, rooms, scheduling by end time) belong to intervals_sweep/*, even when
+LeetCode tags them only as array/sorting/greedy.
+
+Problems (slug | title | difficulty | LeetCode tags):
+{lines}
+
+Return every slug exactly as written."""
+    asked = {i["slug"] for i in items}
+    out: dict[str, list[dict]] = {}
+    for p in cli.run_json(prompt, _classify_schema()).get("problems", []):
+        if isinstance(p, dict) and p.get("slug") in asked:
+            out[p["slug"]] = [{"subpattern": s} for s in p.get("subpatterns") or [] if s in SUBPATTERNS][:2]
+    return out
+
+
 # ---------------------------------------------------------------- debrief (M8)
 
 BUCKETS = ["reading", "execution", "complexity", "recognition", "knowledge"]

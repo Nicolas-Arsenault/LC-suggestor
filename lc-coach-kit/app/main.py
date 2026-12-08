@@ -4,6 +4,7 @@ Run: ./run.sh (= `uvicorn app.main:create_app --factory`). `create_app(paths)` l
 the LC_DATA_DIR env var does the same for a running server (default: ./data).
 Topic tags are fetched automatically in the background (rate-limited); LC_AUTO_TAGS=0 turns that off.
 Estimated ratings are refined by the Claude CLI in the background; LC_AUTO_ESTIMATES=0 turns that off.
+Problems are classified into subpatterns by the Claude CLI in the background; LC_AUTO_CLASSIFY=0 turns that off.
 Errors: StoreError → 422 {"detail": message}; unknown entry id → 404; LLMError (CLI missing,
 timeout, bad output) → 503 so the UI can fall back to the form.
 """
@@ -32,9 +33,12 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
     if coach is None:
         auto = os.environ.get("LC_AUTO_TAGS", "1") != "0"
         auto_est = os.environ.get("LC_AUTO_ESTIMATES", "1") != "0"
-        coach = Coach(paths or DataPaths(), cli=ClaudeCLI(), auto_tags=auto, auto_estimates=auto_est)
+        auto_cls = os.environ.get("LC_AUTO_CLASSIFY", "1") != "0"
+        coach = Coach(paths or DataPaths(), cli=ClaudeCLI(), auto_tags=auto, auto_estimates=auto_est,
+                      auto_classify=auto_cls)
         coach.auto_fetch_tags()        # background; returns immediately
         coach.auto_refine_estimates()  # background CLI calls; returns immediately
+        coach.auto_classify_problems()  # background CLI calls; returns immediately
     app = FastAPI(title="LC Coach", docs_url="/api/docs", redoc_url=None)
     app.state.coach = coach
 
@@ -65,6 +69,11 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
     @app.get("/api/progress")
     def progress() -> dict:
         return guard(coach.progress_view)
+
+    @app.get("/api/classification")
+    def classification(name: str, url: str = "") -> dict:
+        """Log form: the problem's classification + the subpattern menu (for the picker)."""
+        return guard(coach.classification_view, name, url)
 
     @app.get("/api/batch")
     def get_batch() -> dict:

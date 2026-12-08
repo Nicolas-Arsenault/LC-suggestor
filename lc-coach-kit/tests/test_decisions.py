@@ -3,13 +3,14 @@
 from datetime import date, timedelta
 
 from app import decisions as d
-from app.patterns import CORE_PATTERNS, TOPIC_TO_PATTERN
+from app.patterns import TOPIC_TO_PATTERN, core_patterns
 from app.state import CoachState
 from conftest import make_entry
 
 TODAY = date(2026, 12, 20)
 BASE = 1_000
 MISS = dict(solved=False, reason="pattern")
+CORE_PATTERNS = core_patterns([1600, 1750])  # 19 base + adhoc_observation at bar 1750
 TOPIC_FOR = {}
 for _t, _p in TOPIC_TO_PATTERN.items():
     TOPIC_FOR.setdefault(_p, _t)
@@ -71,20 +72,20 @@ def near_bar(start, pattern, n=5):
 
 
 def test_raise_with_most_passing_and_none_far_below():
-    skip = {"tries", "topo_sort"}                       # 17/19 passing
+    skip = {"tries", "topo_sort"}                       # 18/20 passing
     entries = all_core_passing(skip=skip) + near_bar(500, "tries") + near_bar(600, "topo_sort")
     r = ev(state(), entries)
-    assert r.band.passing == 17 and r.band.action == "raise"
+    assert r.band.passing == 18 and r.band.action == "raise"
 
 
 def test_no_raise_when_one_pattern_is_far_below():
     entries = all_core_passing(skip={"tries"}) + [mk(700 + i, ("Trie",), rating=1500, **MISS) for i in range(6)]
     r = ev(state(), entries)
-    assert r.band.passing == 18 and r.band.action == "hold" and "next: Tries" in r.band.message
+    assert r.band.passing == 19 and r.band.action == "hold" and "next: Tries" in r.band.message
 
 
 def test_no_raise_below_85_percent():
-    skip = {"tries", "topo_sort", "design_lld"}         # 16/19 < 17
+    skip = {"tries", "topo_sort", "design_lld", "linked_list"}   # 16/20 < 17
     entries = all_core_passing(skip=skip) + sum((near_bar(800 + 10 * i, p) for i, p in enumerate(skip)), [])
     assert ev(state(), entries).band.action == "hold"
 
