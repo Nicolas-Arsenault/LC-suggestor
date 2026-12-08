@@ -104,11 +104,13 @@ def evaluate_band(state: CoachState, live: list[dict], skills: dict[str, Pattern
 
 def evaluate(state: CoachState, entries: list[dict], baseline_ts: int, today: date,
              cfg: DecisionConfig = DECISIONS, scfg: StatsConfig = STATS,
-             kcfg: SkillConfig = SKILL) -> Evaluation:
-    """`entries` = the whole log (history is down-weighted inside the rating, never dropped)."""
+             kcfg: SkillConfig = SKILL, freq: dict[str, float] | None = None) -> Evaluation:
+    """`entries` = the whole log (history is down-weighted inside the rating, never dropped).
+    `freq` = pattern frequency table for the focus priority (heat.effective_frequency); None →
+    the static table."""
     live = [e for e in entries if e["ts"] >= baseline_ts]
-    skills = rate_patterns(entries, baseline_ts, state.band, today, kcfg)
-    choice = choose_focus(skills, state.focus, core_patterns(state.band))
+    skills = rate_patterns(entries, baseline_ts, state.band, today, kcfg, freq)
+    choice = choose_focus(skills, state.focus, core_patterns(state.band), freq)
     s = skills[choice.chosen]
     bar = state.band[1]
     label = PATTERNS.get(choice.chosen, choice.chosen)

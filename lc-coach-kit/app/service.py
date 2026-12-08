@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import dashboard_md, decisions, library, llm, queue, readiness, stats, store, tags
+from . import dashboard_md, decisions, heat, library, llm, queue, readiness, stats, store, tags
 from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, normalize_slug
 from .state import CoachState, load_state, make_slot_of, save_state
@@ -55,6 +55,7 @@ class Coach:
         self.focus_picker = focus_picker or (self._cli_focus_picker if cli else None)
         self.tag_fetcher = tag_fetcher or tags.TagFetcher(paths.data_dir / "tags_cache.json")
         self.lock = threading.Lock()
+        self._heat_cache: tuple[float | None, heat.Heat, dict[str, float]] | None = None
         self.index = RatingsIndex.load(paths.ratings)
         store.load_log(paths.log)  # fail fast on a broken log before anything else
         store.ensure_backup(paths.log, paths.backups, self.today())
@@ -82,16 +83,31 @@ class Coach:
     def _coach(self) -> dict:
         return store.load_json(self.paths.coach_log) if self.paths.coach_log.exists() else {}
 
+    def _heat(self) -> tuple[heat.Heat, dict[str, float]]:
+        """Big-tech heat + the effective pattern frequency table (heat.py). Reloaded when
+        data/company_freq.json changes (mtime); absent file → no boost and the static table."""
+        f = self.paths.company_freq
+        mtime = f.stat().st_mtime if f.exists() else None
+        if self._heat_cache is None or self._heat_cache[0] != mtime:
+            h = heat.load(f)
+            self._heat_cache = (mtime, h, heat.effective_frequency(h, batch_mod.TAG_TO_PATTERN))
+        return self._heat_cache[1], self._heat_cache[2]
+
+    def _freq(self) -> dict[str, float]:
+        return self._heat()[1]
+
     def _state(self, log: dict) -> CoachState:
         if not self.paths.coach_log.exists():
             raise store.StoreError("lc-coach-log.json is required to seed band/focus")
-        return load_state(self.paths.coach_log, self._baseline(log), log["entries"], self.today())
+        return load_state(self.paths.coach_log, self._baseline(log), log["entries"], self.today(),
+                          self._freq())
 
     def _queue(self, log: dict) -> list[queue.QueueItem]:
         return queue.build_queue(log["entries"], self.index, self._coach().get("resolve_queue"))
 
     def _evaluate(self, log: dict, state: CoachState) -> decisions.Evaluation:
-        return decisions.evaluate(state, log["entries"], self._baseline(log), self.today())
+        return decisions.evaluate(state, log["entries"], self._baseline(log), self.today(),
+                                  freq=self._freq())
 
     def _decide_and_save(self, log: dict) -> decisions.Evaluation:
         """Re-evaluate after a change, apply fired decisions, persist state, refresh the md mirror."""
@@ -189,6 +205,11 @@ class Coach:
             "readiness_total": len(ready),
         }
 
+    def heat_status(self) -> dict:
+        """Whether big-tech frequencies are in use, and how fresh they are (shown on Progress)."""
+        h, _ = self._heat()
+        return {"available": h.available, "fetched": h.fetched, "problems": len(h.heat)}
+
     def _batch_summary(self, log: dict, state: CoachState) -> dict | None:
         b = self._batch_view(log, self._load_batch(state))
         return {"done": b["done_count"], "total": len(b["items"]), "complete": b["complete"]} if b else None
@@ -215,6 +236,7 @@ class Coach:
             "queue": [{"slug": i.slug, "name": i.name, "due": i.due.isoformat(), "stage": i.stage,
                        "misses": i.misses, "url": i.url} for i in self._queue(log)],
             "readiness": [c.to_dict() for c in self._readiness(log, state, ev)],
+            "heat": self.heat_status(),
             "live_count": len(live),
             "history_count": len(history),
         }
@@ -273,7 +295,8 @@ class Coach:
                                            tags=self._tags(), coach=self._coach(),
                                            focus_picker=self.focus_picker,
                                            focus_rating=fs.rating if fs else None,
-                                           unsettled={p for p, s in skills.items() if not s.passing})
+                                           unsettled={p for p, s in skills.items() if not s.passing},
+                                           heat=self._heat()[0], freq=self._freq())
             batch_mod.record_served(state, out)
             batch = {"date": self.today().isoformat(), "created_ts": self.now_ms(),
                      "items": [i.public() for i in out.items],
@@ -292,10 +315,13 @@ class Coach:
     TAG_MARGIN = 100  # also cache problems ±100 around the band, so band moves are covered
 
     def tag_candidates(self) -> list[str]:
-        """Unattempted, unserved problems around the band, nearest to the band's top edge first."""
+        """Unattempted, unserved problems around the band, nearest to the band's top edge first.
+        Problems whose topics the big-tech dataset already gives (heat.py) are skipped: no need
+        to ask LeetCode for them."""
         log = self._log()
         state = self._state(log)
         excluded = batch_mod.excluded_slugs(log["entries"], state, self._coach(), self.index)
+        excluded |= set(self._heat()[0].topics)
         lo, hi = state.band[0] - self.TAG_MARGIN, state.band[1] + self.TAG_MARGIN
         cands = [x for x in self.index.by_slug.values()
                  if lo <= x["rating"] <= hi and x["slug"] not in excluded]
