@@ -11,6 +11,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/patterns.py` | Ratings index, `normalize_slug`, topic → pattern mapping. |
 | `app/state.py` | Coach state that can't be derived from the log (band, focus, statuses, roadmap, histories, served slots), stored in `lc-coach-log.json` → `app_state`. |
 | `app/decisions.py` | decision_rules.md A–D + the combined focus rule; pure `evaluate` and `apply`. |
+| `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted. |
 | `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
@@ -107,6 +108,29 @@ records *why* in `band_history` / `focus_history`. Thresholds live in `config.De
   `FocusChoice.why` says which rule won and why.
 - **Real data right now:** everything is history, so the state shows "collecting data: 0/10", focus
   intervals/sweep is "collecting data: 0/5 cold, 0/2 unlabeled", and the suggestion is "next on roadmap".
+
+## `queue.py`
+`build_queue(entries, index, coach_seed)` is pure. It groups attempts by slug, so name variants and URLs merge,
+then replays each problem's attempts oldest first:
+
+| Current state | Attempt | Result |
+|---|---|---|
+| not queued | clean | stays out |
+| not queued | not clean | stage 0, due +3d |
+| stage k < last | clean | stage k+1, due +7d / +16d |
+| last stage (16d) | clean | **converted**, leaves the queue |
+| any stage | not clean | reset to stage 0, due +3d |
+
+- **Clean** = `stats.is_clean` (solved, 0 wrong, no hint, no tag). The attempt's kind doesn't matter.
+- **Decision:** a solved-but-messy re-solve **resets** the chain, because SPEC counts a problem as done only when it's
+  re-solved cold and *clean*. An untagged messy first solve (wrong > 0, reason "") is queued too.
+- **History counts here:** pre-baseline entries feed the queue. Those failures are exactly what needs converting.
+- **Coach seed:** a `resolve_queue` item in `lc-coach-log.json` is added only when its slug has no lc-log entry.
+  When it has one, the log wins. Malformed seed items are skipped.
+- **Order:** due date, then most misses, then slug. `due_items(queue, today)` returns items with due ≤ today.
+  Spacing is set in `config.QueueConfig.intervals_days`.
+- **Real data (2026-12-07):** 36 queued, 29 due. The backlog is expected because most of the history is unconverted
+  misses. Batches (milestone 5) surface only a few due items per day, most overdue first.
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy

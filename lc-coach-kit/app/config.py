@@ -99,3 +99,18 @@ class DecisionConfig:
 
 
 DECISIONS = DecisionConfig()
+
+
+@dataclass(frozen=True)
+class QueueConfig:
+    """Spaced re-solve spacing (build_prompt.md feature 3 / SPEC "Conversion").
+
+    intervals_days[k] = days until the next re-solve after reaching stage k:
+    a miss → stage 0 (3d); a clean re-solve advances 0→1 (7d) → 2 (16d); a clean re-solve at the
+    last stage converts the problem (leaves the queue). Any non-clean re-solve resets to stage 0.
+    """
+
+    intervals_days: tuple[int, ...] = (3, 7, 16)
+
+
+QUEUE = QueueConfig()
