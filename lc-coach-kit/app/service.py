@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import decisions, library, llm, queue, stats, store
+from . import decisions, library, llm, queue, stats, store, tags
 from .config import DataPaths
 from .patterns import PATTERNS, RatingsIndex, normalize_slug
 from .state import CoachState, load_state, make_slot_of, save_state
@@ -38,13 +38,14 @@ def new_id() -> str:
 class Coach:
     def __init__(self, paths: DataPaths, clock: Clock = datetime.now,
                  focus_picker: batch_mod.FocusPicker | None = None,
-                 cli: llm.ClaudeCLI | None = None):
+                 cli: llm.ClaudeCLI | None = None, tag_fetcher: tags.TagFetcher | None = None):
         """cli=None disables every LLM feature (tests, or no CLI installed). When a cli is given
         and no explicit focus_picker, batches ask the CLI to pick focus problems."""
         self.paths = paths
         self.clock = clock
         self.cli = cli
         self.focus_picker = focus_picker or (self._cli_focus_picker if cli else None)
+        self.tag_fetcher = tag_fetcher or tags.TagFetcher(paths.data_dir / "tags_cache.json")
         self.lock = threading.Lock()
         self.index = RatingsIndex.load(paths.ratings)
         store.load_log(paths.log)  # fail fast on a broken log before anything else
@@ -206,8 +207,37 @@ class Coach:
             return state.last_batch
 
     def _tags(self) -> dict:
-        path = self.paths.data_dir / "tags_cache.json"
-        return store.load_json(path) if path.exists() else {}
+        return tags.load_cache(self.tag_fetcher.cache_path)
+
+    # ---------- topic tags (opt-in, external) ----------
+    TAG_MARGIN = 100  # also cache problems ±100 around the band, so band moves are covered
+
+    def tag_candidates(self) -> list[str]:
+        """Unattempted, unserved problems around the band, nearest to the band's top edge first."""
+        log = self._log()
+        state = self._state(log)
+        excluded = batch_mod.excluded_slugs(log["entries"], state, self._coach(), self.index)
+        lo, hi = state.band[0] - self.TAG_MARGIN, state.band[1] + self.TAG_MARGIN
+        cands = [x for x in self.index.by_slug.values()
+                 if lo <= x["rating"] <= hi and x["slug"] not in excluded]
+        cands.sort(key=lambda x: abs(x["rating"] - state.band[1]))
+        return [x["slug"] for x in cands]
+
+    def tags_status(self) -> dict:
+        st = self.tag_fetcher.status.to_dict()
+        cache = self._tags()
+        st["cached"] = len(cache)
+        st["uncached_candidates"] = sum(1 for s in self.tag_candidates() if s not in cache)
+        return st
+
+    def start_tag_fetch(self, limit: int = 150) -> dict:
+        """Start a background fetch of up to `limit` uncached candidates. Never blocks."""
+        if limit < 1 or limit > 1000:
+            raise store.StoreError("limit must be between 1 and 1000")
+        cache = self._tags()
+        todo = [s for s in self.tag_candidates() if s not in cache][:limit]
+        started = self.tag_fetcher.start(todo)
+        return {"started": started, "status": self.tags_status()}
 
     def _complete(self, fields: dict, base: dict | None = None) -> dict:
         """Merge editable fields onto `base` (or defaults); fill rating/url from the index."""

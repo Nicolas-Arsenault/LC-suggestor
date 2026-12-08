@@ -18,6 +18,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries). |
 | `app/llm.py` | Claude Code CLI wrapper (`claude -p … --output-format json --json-schema`), bounded digest, free-text parsing, focus picker. |
 | `app/library.py` | User-confirmed, idempotent, atomic append of a reframe to `recognition_library.md`. |
+| `app/tags.py` | Opt-in, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
 | `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
@@ -239,6 +240,23 @@ status. Each screen has one primary action.
   sections, with an optional "Add to recognition library" button and a "log this" link that pre-fills the Log form.
 - **Real check:** a debrief of a buggy Distribute Coins attempt took ~20s. It identified the state/invariant root
   cause, matched the existing "flow toward the root" reframe and noticed the repeat miss from history.
+
+## Topic tags (`tags.py`)
+- **External call:** opt-in only. It runs when the user clicks *Fetch topic tags* on Progress.
+  - Request: `POST https://leetcode.com/graphql` with `question(titleSlug){ topicTags { slug name } }`.
+  - Only the public problem slug is sent, with a generic User-Agent and the problem page as Referer.
+  - Verified against the live endpoint once (car-fleet → array, stack, sorting, monotonic-stack).
+- **What gets fetched:** up to `limit` (default 150, max 1000) unattempted, unserved problems within ±100 of
+  the band, nearest to the band's top edge first.
+- **How it runs:** in a background thread. `POST /api/tags/fetch` returns immediately (409 if a job is already
+  running), and `GET /api/tags/status` reports progress. The UI polls every 2s.
+- **Rate limit:** 1 request/second (`TagFetcher.delay`). HTTP 403/429 **stop the job**, so a blocked or
+  rate-limited client doesn't keep hammering. Other errors are counted and skipped.
+- **Cache:** `data/tags_cache.json` (git-ignored), `{slug: [tag-slug]}`. Merged and written atomically every
+  10 results and at the end, so progress survives a stop.
+  - A `null` question (unknown slug) is not cached, so it never looks like "known, no tags".
+- **Effect on batches:** focus slots draw from problems tagged with the focus pattern. DROP tags filter out
+  exotic topics. The tail is weighted by asked-topic frequency. Tag → pattern mapping is `batch.TAG_TO_PATTERN`.
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy
