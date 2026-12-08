@@ -232,7 +232,7 @@ async function showProgress() {
         ? `Weighted by what big tech asked recently: ${p.heat.problems} problems, data from ${p.heat.fetched}.`
         : "Weighted by built-in topic frequencies (big-tech data not downloaded yet: it refreshes on ./run.sh)."),
       h("p", { class: "muted small" }, p.ratings.estimated
-        ? `${p.ratings.rated} contest-rated problems + ${p.ratings.estimated} big-tech problems with an estimated rating (~), ${p.ratings.refined} refined by Claude${p.ratings.refining.running ? ` · refining ${p.ratings.refining.done}/${p.ratings.refining.total}…` : ""}${p.ratings.refining.stopped_reason ? ` · ${p.ratings.refining.stopped_reason}` : ""}.`
+        ? `${p.ratings.rated} contest-rated problems + ${p.ratings.estimated} big-tech problems with an estimated rating (~), ${p.ratings.refined} refined by Claude, accurate to about ±${p.ratings.accuracy} (${p.ratings.accuracy_note})${p.ratings.refining.running ? ` · refining ${p.ratings.refining.done}/${p.ratings.refining.total}…` : ""}${p.ratings.refining.stopped_reason ? ` · ${p.ratings.refining.stopped_reason}` : ""}.`
         : `${p.ratings.rated} contest-rated problems (unrated classics need the LeetCode problem list: it downloads on ./run.sh).`),
       h("div", { class: "chips" }, p.patterns.map((x) =>
         h("span", { class: `chip ${x.state}${x.pattern === p.focus ? " focus" : ""}`,

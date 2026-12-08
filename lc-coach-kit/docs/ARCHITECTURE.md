@@ -385,6 +385,28 @@ company, the combined big-tech signal, recency-weighted). The static `PATTERN_FR
   of Islands 1603 → 1450, Trapping Rain Water 2129 → 1860, Merge k Sorted Lists 2181 → 1781. LRU Cache stayed
   at 1720.
   - The prompt says only that the data estimate is least reliable for classics, without suggesting a direction.
+- **Measured accuracy (2026-12-08, `python -m app.estimate --benchmark`):**
+  - **No better source exists.** zerotrac, clist.by and their forks all derive ratings from contest results.
+    No public dataset rates non-contest problems.
+  - **Richer data model, rejected.** Likes/dislikes, submission count, problem age, tag/hint count and the mean
+    rating of LeetCode's "similar questions" were tried as ridge-regression features, using a temporal holdout
+    (train #1300+, test #746–1299). None beat acceptance-rate-only for MEDIUM (MAE 165–256 vs 172). Age-based
+    models extrapolate badly. The catalog still stores those fields (`likes`, `dislikes`, `submissions`,
+    `hints`, `similar`) for later use.
+  - **CLI benchmark:** 120 held-out rated problems, asked 3× each, with fit and anchors excluding all of them.
+    | Set | data | CLI | CLI median-of-3 | blend |
+    |---|---|---|---|---|
+    | 60 oldest rated | 168 | **7** | 6 | — |
+    | 60 newest rated | 154 | 151 | 149 | **130** |
+  - **The CLI memorized** published zerotrac ratings of old problems (±7), so the old set can't measure it.
+    The newest set can't be memorized, so calibration uses only that set.
+    - Repeats agree closely (mean spread 24), so production asks once.
+    - Both sources rate problems too high: bias −39 for MEDIUM, −109 for HARD.
+  - **Production:** `rating = 0.8·CLI + 0.2·data + bias[difficulty]`, accurate to about ±130
+    (`EstimateConfig.calib_*`, overridden by `data/estimate_calibration.json` from a new benchmark run).
+    An attempt on an estimated problem counts × `1/(1 + (mae/200)²)` = 0.70 in pattern ratings.
+  - **Decision rule:** the plan said to keep estimated problems out of the band probe above ±150. ±130 is below
+    that, so they serve normally. Classics can't be checked directly, so ±130 is the best available measure.
 - **File:** `data/estimated_ratings.json` holds `{fit, items: {slug: {title, difficulty, rating, data, source}}}`.
   - `Coach` recomputes the data estimates at startup and keeps CLI values already obtained (re-clamped).
 - **Use:**
@@ -393,8 +415,8 @@ company, the combined big-tech signal, recency-weighted). The static `PATTERN_FR
   - Batches serve estimated problems like rated ones. The UI shows `~1720`.
   - **The log stores real ratings only:** a logged estimated problem keeps `rating: null`. The batch's Log link
     doesn't pre-fill the estimate either.
-  - Pattern ratings look the estimate up (`skill.rate_patterns(estimated=…)`) and weigh that attempt × 0.75:
-    the outcome is real, but the difficulty is uncertain.
+  - Pattern ratings look the estimate up: `skill.rate_patterns(estimated=…)` returns (rating, weight), and the
+    weight comes from the measured error. The outcome is real, but the difficulty is uncertain.
 - **Premium:** `BatchConfig.serve_premium = True`, because the user has LeetCode Premium. Set it to `False` to skip
   premium-only problems (catalog `paid` flag).
 - **Progress** shows `N contest-rated + M estimated (~), K refined by Claude`, plus the refinement progress.
