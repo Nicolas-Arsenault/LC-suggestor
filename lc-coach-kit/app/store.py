@@ -52,10 +52,13 @@ def load_json(path: Path) -> Any:
 def save_json_atomic(path: Path, data: Any) -> None:
     """Write `data` as pretty JSON (indent=2, UTF-8, matching the seed files) atomically.
 
+    The target's file permissions are preserved.
     Edge case: if serialization fails (e.g. a non-JSON value), the temp file is removed
     and the original file is untouched.
     """
     path = Path(path)
+    # mkstemp creates 0600 files; keep the target's existing mode (default 0644 for new files).
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -63,6 +66,7 @@ def save_json_atomic(path: Path, data: Any) -> None:
             fh.write("\n")
             fh.flush()
             os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
@@ -91,7 +95,8 @@ def validate_entry(entry: dict) -> None:
         raise StoreError(f"entry {eid}: reason {entry['reason']!r} not in {sorted(VALID_REASONS)}")
     if not isinstance(entry["topics"], list):
         raise StoreError(f"entry {eid}: topics must be a list")
-    if not isinstance(entry["wrong"], int) or entry["wrong"] < 0:
+    # bool is a subclass of int in Python, so exclude it explicitly.
+    if isinstance(entry["wrong"], bool) or not isinstance(entry["wrong"], int) or entry["wrong"] < 0:
         raise StoreError(f"entry {eid}: wrong must be an int >= 0")
     for flag in ("solved", "hint"):
         if not isinstance(entry[flag], bool):
@@ -131,8 +136,10 @@ def ensure_backup(log_path: Path, backup_dir: Path, today: date | None = None) -
     """Copy the log to `backup_dir/lc-log.<today>.json` unless that file already exists.
 
     Returns the new backup path, or None if today's backup was already present.
-    Called once at app start, before any write.
+    Called once at app start, before any write. Raises StoreError if the log is missing.
     """
+    if not log_path.exists():
+        raise StoreError(f"cannot back up {log_path}: file not found")
     today = today or date.today()
     backup_dir.mkdir(parents=True, exist_ok=True)
     target = backup_dir / f"{log_path.stem}.{today.isoformat()}.json"

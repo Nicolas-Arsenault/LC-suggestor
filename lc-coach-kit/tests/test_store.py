@@ -40,6 +40,7 @@ def test_missing_file_raises_store_error(tmp_path):
     ({"kind": "bogus"}, "kind"),
     ({"reason": "lazy"}, "reason"),
     ({"wrong": -1}, "wrong"),
+    ({"wrong": True}, "wrong"),  # bool is an int subclass
     ({"solved": "yes"}, "solved"),
     ({"topics": "Greedy"}, "topics"),
     ({"id": ""}, "id"),
@@ -78,6 +79,17 @@ def test_unserializable_data_leaves_original_intact(paths):
         store.save_json_atomic(paths.log, {"x": object()})
     assert paths.log.read_text() == before
     assert not any(p.name.endswith(".tmp") for p in paths.data_dir.iterdir())
+
+
+def test_save_preserves_file_permissions(paths):
+    paths.log.chmod(0o644)
+    store.save_log(paths.log, store.load_log(paths.log))
+    assert paths.log.stat().st_mode & 0o777 == 0o644
+
+
+def test_backup_of_missing_log_raises_store_error(tmp_path):
+    with pytest.raises(StoreError, match="cannot back up"):
+        store.ensure_backup(tmp_path / "missing.json", tmp_path / "backups")
 
 
 def test_backup_created_once_per_day(paths):

@@ -12,11 +12,12 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 
 ## `store.py`
 - **Schema validation** (`validate_entry`/`validate_log`): exact 15-key set, `kind` ∈ core/stretch/redo/drill,
-  `reason` ∈ ""/bugs/pattern/state/slow, list `topics`, int ≥ 0 `wrong`, bool `solved`/`hint`, unique ids,
+  `reason` ∈ ""/bugs/pattern/state/slow, list `topics`, int ≥ 0 `wrong` (bools rejected — `True` is an `int` in Python), bool `solved`/`hint`, unique ids,
   `version == 1`. `rating`/`time` may be null (unrated classics, untimed attempts).
 - **Atomic write:** temp file in the same dir → fsync → `os.replace`. On any failure the temp file
-  is removed and the original is untouched. `save_log` validates first, so invalid data is never written.
-- **Backup:** `ensure_backup` copies the log to `backups/lc-log.<YYYY-MM-DD>.json` once per calendar day.
+  is removed and the original is untouched. The target's file permissions are preserved
+  (`mkstemp` would otherwise leave it `0600`). `save_log` validates first, so invalid data is never written.
+- **Backup:** `ensure_backup` copies the log to `backups/lc-log.<YYYY-MM-DD>.json` once per calendar day; a missing log raises `StoreError`.
 - **Failure mode:** missing/unparsable files raise `StoreError`; callers must not write after a failed load.
 
 ### Decision: merge-import conflict policy

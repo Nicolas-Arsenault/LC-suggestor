@@ -23,6 +23,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 Tests use synthetic fixtures in a temp dir and never touch `data/`. A few "real-data sanity"
 tests run against a temp *copy* of your private `data/` files and are skipped when absent.
 
+**CI:** `.github/workflows/ci.yml` runs `pytest` on Python 3.12 and 3.14 for every pull request
+and every push to `main`. The private data isn't in the repo, so the real-data tests are skipped in CI.
+There is no CD step: this is a local app with no deploy target.
+
 ## Where state lives
 - `lc-coach-kit/data/lc-log.json` — **canonical history** (schema: version 1, `settings`, `entries`).
   Written atomically; backed up once per day to `data/backups/lc-log.<date>.json` before writes.
