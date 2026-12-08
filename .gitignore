@@ -1,0 +1,18 @@
+# --- Private kit inputs: never committed (repo is public) ---
+# Personal tracker data + ratings dump: only the blank example is tracked.
+lc-coach-kit/data/*.json
+!lc-coach-kit/data/lc-log.example.json
+lc-coach-kit/data/backups/
+lc-coach-kit/data/tags_cache.json
+# Build prompts, spec, and coaching-prompt docs from the original kit.
+lc-coach-kit/build_prompt.md
+lc-coach-kit/SPEC.md
+lc-coach-kit/README.md
+lc-coach-kit/data/*.md
+
+# --- Python / tooling ---
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
