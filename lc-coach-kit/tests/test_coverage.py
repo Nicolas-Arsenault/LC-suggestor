@@ -100,3 +100,59 @@ def test_batch_aims_focus_at_target_subpattern_and_adds_maintenance():
         hits += b.served.get("p20") == "focus"
         maint += b.served.get("p30") == "tail"
     assert hits == 50 and maint == 50
+
+
+# ------------------------------------------------------------------ felt + weakness (2026-12-08)
+
+def test_felt_scales_the_score():
+    assert outcome_score(make_entry(felt="struggled"), rating=1900) == pytest.approx(0.8)
+    assert outcome_score(make_entry(felt="hard"), rating=1900) == pytest.approx(0.9)
+    assert outcome_score(make_entry(felt="easy"), rating=1900) == 1.0
+    assert outcome_score(make_entry(felt="struggled", wrong=1), rating=1900) == pytest.approx(0.4)
+
+
+def test_struggled_clean_solve_does_not_cover():
+    pairs = lambda e: [("heap", "heap/two_heaps")]  # noqa: E731
+    rating = lambda e: 1700  # noqa: E731
+    e = make_entry(date="2026-12-19", time=10)
+    assert "heap/two_heaps" in V.compute([e], pairs, rating, TODAY, {}, {}).covered
+    assert "heap/two_heaps" not in V.compute([dict(e, felt="struggled")], pairs, rating, TODAY, {}, {}).covered
+
+
+SUB_OF = {"a": "heap/two_heaps", "b": "heap/top_k", "c": "heap/two_heaps"}
+
+
+def wt(entries):
+    return V.weakness_target(entries, lambda e: [("heap", SUB_OF[e["name"]])], lambda e: e["rating"], TODAY)
+
+
+def test_weakness_by_reason():
+    miss = make_entry(id="1", ts=10, name="a", date="2026-12-18", rating=1800, solved=False, reason="pattern")
+    assert wt([miss]) == V.Weakness("heap/two_heaps", 1700, 1750, "recognition")
+    bugs = dict(miss, solved=True, wrong=2, reason="bugs")
+    assert wt([bugs]) == V.Weakness("heap/two_heaps", 1750, 1850, "execution")
+    assert wt([dict(miss, reason="slow", solved=True)]).kind == "speed"
+    assert wt([dict(miss, reason="", solved=True, felt="struggled")]).kind == "recognition"
+
+
+def test_weakness_resolved_by_a_later_clean_solve_and_expires():
+    miss = make_entry(id="1", ts=10, name="a", date="2026-12-18", rating=1800, solved=False, reason="pattern")
+    later = make_entry(id="2", ts=20, name="c", date="2026-12-19", rating=1700)   # same subpattern, clean
+    assert wt([miss, later]) is None
+    other = make_entry(id="3", ts=30, name="b", date="2026-12-19", rating=1700, solved=False, reason="state")
+    assert wt([miss, later, other]).sub == "heap/top_k"                           # newest unresolved
+    assert wt([dict(miss, date="2026-11-20")]) is None                            # older than 14 days
+    assert wt([dict(miss, kind="redo")]) is None                                  # re-solves don't count
+
+
+def test_batch_serves_one_weakness_problem():
+    idx = RatingsIndex.from_list([{"slug": f"p{i}", "title": f"P{i}", "rating": 1700 + i} for i in range(40)])
+    classes = {f"p{i}": [("heap", "heap/two_heaps" if i == 3 else "heap/top_k")] for i in range(40)}
+    weak = V.Weakness("heap/two_heaps", 1700, 1710, "speed")
+    state = CoachState(band=[1700, 1750], band_since_ts=0, focus="tries", focus_since_ts=0)
+    b = generate_batch(state, [], idx, [], random.Random(1), classes=classes, weakness=weak)
+    assert "p3" in {i.slug for i in b.items} and b.served["p3"] == "tail"
+    assert any("weak spot" in n and "interview time" in n for n in b.notes)
+    b2 = generate_batch(state, [], idx, [], random.Random(1), classes=classes,
+                        weakness=V.Weakness("graph_bfs_dfs/grid_fill", 1700, 1710, "execution"))
+    assert not any("weak spot" in n for n in b2.notes)                            # nothing fits → normal slot

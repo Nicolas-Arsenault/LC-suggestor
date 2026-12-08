@@ -114,10 +114,12 @@ async function showBatch() {
 const REASONS = [["", "clean"], ["bugs", "bugs (execution)"], ["pattern", "pattern (recognition)"],
                  ["state", "state (reading/model)"], ["slow", "slow (complexity)"]];
 const KINDS = ["core", "stretch", "redo", "drill"];
+// How it felt (scores: hard ×0.9, struggled ×0.8; struggled also doesn't cover the subpattern).
+const FELT = [["easy", "Easy"], ["ok", "OK"], ["hard", "Hard"], ["struggled", "Struggled"]];
 
 function entryForm(initial, onSave, saveLabel = "Save") {
   const v = { name: "", url: "", rating: "", kind: "core", topics: [], time: "", cap: 30,
-              wrong: 0, solved: true, hint: false, reason: "", note: "",
+              wrong: 0, solved: true, hint: false, reason: "", note: "", felt: "",
               date: localDate(), ...initial };
   const f = {};
   const input = (key, attrs = {}) => (f[key] = h("input", { value: v[key] ?? "", ...attrs }));
@@ -129,6 +131,7 @@ function entryForm(initial, onSave, saveLabel = "Save") {
       rating: num(f.rating), kind: f.kind.value, time: num(f.time), cap: num(f.cap) ?? 30,
       wrong: num(f.wrong) ?? 0, solved: f.solved.checked, hint: f.hint.checked,
       reason: f.reason.value, note: f.note.value,
+      felt: (f.felt.querySelector("input:checked") || { value: "" }).value,
       topics: f.topics.value.split(",").map((s) => s.trim()).filter((t) => t && t.toLowerCase() !== "mock"),
     };
     if (f.mock.checked) fields.topics.push("Mock");  // readiness criterion 5
@@ -151,6 +154,9 @@ function entryForm(initial, onSave, saveLabel = "Save") {
       h("label", { class: "check" }, (f.hint = h("input", { type: "checkbox", checked: v.hint })), "Used a hint"),
       h("label", { class: "check" }, (f.mock = h("input", { type: "checkbox",
         checked: (v.topics || []).some((t) => t.toLowerCase() === "mock") })), "Timed mock")),
+    h("label", {}, "How did it feel?"),
+    (f.felt = h("div", { class: "row" }, FELT.map(([val, txt]) =>
+      h("label", { class: "check" }, h("input", { type: "radio", name: "felt", value: val, checked: v.felt === val }), txt)))),
     h("label", {}, "Fail tag"),
     (f.reason = h("select", {}, REASONS.map(([val, txt]) => h("option", { value: val, selected: val === v.reason }, txt)))),
     h("label", {}, "What it drilled"),

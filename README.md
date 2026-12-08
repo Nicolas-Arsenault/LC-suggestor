@@ -82,12 +82,19 @@ It's computed from your pattern ratings and coverage, weighted by how often and 
 asked. When a focus pattern passes, or after 10 attempts / 7 days on it, the next focus is the one whose practice
 would raise that number most.
 
-**The band only drops when your pattern ratings say so** (median more than 50 below the band). Missing problems at
-your edge is expected and never lowers it.
+**The bar (band):**
+- **Moves up** when your recent solve rate on problems at the band's level is ≥ 50%. It's weighted by how often each
+  pattern is asked and spread over most patterns: at least 15 attempts, partial credit for messy or slow solves.
+- **Drops** only when your pattern ratings say so (median more than 50 below the band). Missing problems at your
+  edge is expected and never lowers it.
 
-**Does it work?** `tools/simulate.py` runs a synthetic learner for 120 days. Its real readiness ends highest with the
-coach (28.3%), vs random hot problems (26.5%), a fixed topic list (25.9%) and an oracle that knows its true level
-(25.5%). Details and caveats are in ARCHITECTURE.md. Premium-only problems are served (`BatchConfig.serve_premium`).
+**Tell it how it felt:** easy / ok / hard / struggled. A struggled solve counts less and doesn't tick off the
+subpattern. Each batch also includes one new problem from your newest weak spot (a recent miss or struggle):
+easier if you didn't recognise the pattern, the same level if it was bugs or speed.
+
+**Does it work?** `tools/simulate.py` runs a synthetic learner for 120 days. The coach leads simpler strategies for
+the first ~90 days, then random hot problems catch up (25.6% vs 26.6% at day 120). Details and caveats are in
+ARCHITECTURE.md. Premium-only problems are served (`BatchConfig.serve_premium`).
 
 Open the URL: **Today** → *Start today's batch* → solve → **Log** → **Progress**.
 
@@ -134,6 +141,7 @@ All milestones so far are built:
 19. time-aware scoring + subpattern coverage gate passing; maintenance slot
 20. expected readiness (% of big-tech questions you'd clean-solve) drives focus
 21. simulation; rating-based band lowering; focus blocks
+22. band raises on recent solve rate; "felt" field; weakness slot
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.
@@ -147,14 +155,14 @@ All milestones so far are built:
 
 **How focus and band move.** Every pattern has a rating on the problem-rating scale, from your results
 (harder problems and recent attempts count more; old pre-app history counts half). A pattern *passes* the band
-when it's rated at the band's top with ≥ 5 attempts.
-- Focus = the pattern where improving pays off most in interviews (gap to the bar × how often big tech asked it
-  recently).
-  It stays until it passes; focus problems are served at that pattern's own level.
+when it's rated at the band's top with ≥ 5 attempts and its most-asked subpatterns are covered.
+- Focus = the pattern whose practice would raise your expected big-tech readiness most. It stays until it passes
+  or for 10 attempts / 7 days; focus problems are served at that pattern's own level.
 - Patterns can slip below the bar again and come back into focus. Nothing is ever "done".
-- When at least 85% of core patterns pass, none is more than 100 below the bar, and you've done 10 cold problems
-  at this band, the band rises by 100.
-  It drops by 100 if fewer than 35% of your last 12 cold attempts are clean.
+- The band rises by 100 when your recent solve rate at the band's level is ≥ 50%. That's weighted by interview
+  frequency, over patterns holding ≥ 60% of that weight, with ≥ 15 attempts since the last change. It never rises
+  into a band where it would immediately drop again.
+  It drops by 100 when your median pattern rating is more than 50 below the band.
 Decisions apply automatically and always show why.
 
 **Goal: interview problems up to 1800–2000.** Past big-tech ready (1700–1800) the band keeps climbing, on interview-type

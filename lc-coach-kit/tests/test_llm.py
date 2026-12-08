@@ -124,12 +124,12 @@ def test_digest_is_bounded_and_recent_only():
 def test_parse_free_text_sanitizes_and_keeps_prefill():
     cli = StubCLI({"name": "", "kind": "weird", "solved": True, "wrong": -2, "time": 30.0,
                    "hint": False, "reason": "lazy", "topics": ["Greedy", "Sorting", "Heap", "x"],
-                   "note": "median minimizes shifts", "extra": "dropped"})
+                   "note": "median minimizes shifts", "felt": "meh", "extra": "dropped"})
     d = llm.parse_free_text(cli, "solved median-K ~30 min", {"name": "Median K", "kind": "redo",
                                                             "rating": 1605, "url": "u"})
     assert d == {"name": "Median K", "kind": "redo", "solved": True, "wrong": 0, "time": 30,
                  "hint": False, "reason": "", "topics": ["Greedy", "Sorting", "Heap"],
-                 "note": "median minimizes shifts", "rating": 1605, "url": "u"}
+                 "note": "median minimizes shifts", "felt": "", "rating": 1605, "url": "u"}
     assert "solved median-K" in cli.prompts[0]
     assert cli.schemas[0] is llm.PARSE_SCHEMA
 

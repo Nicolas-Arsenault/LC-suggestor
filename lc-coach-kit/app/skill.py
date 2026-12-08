@@ -80,13 +80,14 @@ def on_time(entry: dict, rating: float | None, cfg: SkillConfig = SKILL) -> bool
 
 
 def outcome_score(entry: dict, cfg: SkillConfig = SKILL, rating: float | None = None) -> float:
-    """clean on time 1 · clean over time over_time_score · solved-messy messy_score · miss 0.
+    """clean on time 1 · clean over time over_time_score · solved-messy messy_score · miss 0,
+    × the felt factor (SkillConfig.felt_factor: hard 0.9, struggled 0.8; unknown/absent 1).
     `rating` = the problem's rating (for the time target); None skips the time check."""
     if is_clean(entry):
-        if rating is not None and not on_time(entry, rating, cfg):
-            return cfg.over_time_score
-        return 1.0
-    return cfg.messy_score if entry["solved"] else 0.0
+        base = cfg.over_time_score if rating is not None and not on_time(entry, rating, cfg) else 1.0
+    else:
+        base = cfg.messy_score if entry["solved"] else 0.0
+    return base * dict(cfg.felt_factor).get(entry.get("felt", ""), 1.0)
 
 
 def solve_rating(samples: list[tuple[float, float, float]], prior_rating: float,
