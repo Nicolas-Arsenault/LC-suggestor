@@ -20,6 +20,28 @@ BACKUP_DIRNAME = "backups"
 
 
 @dataclass(frozen=True)
+class StatsConfig:
+    """Window/rate tunables from decision_rules.md ("Window & representative RATES").
+
+    window_days / window_min_cold: the decision window is the last `window_days` days OR the
+        last `window_min_cold` cold entries, whichever covers more.
+    trailing_n: band decisions and the headline clean-rate use the trailing 12 cold entries.
+    min_attempts: below this many in-window attempts a pattern's rate is noise → needs-probe.
+    half_life_days: recency weighting. NOT specified in decision_rules.md ("recent attempts weigh
+        more"); 28 days (half the 8-week window) is our choice — an attempt 28 days old counts half.
+    """
+
+    window_days: int = 56
+    window_min_cold: int = 40
+    trailing_n: int = 12
+    min_attempts: int = 5
+    half_life_days: float = 28.0
+
+
+STATS = StatsConfig()
+
+
+@dataclass(frozen=True)
 class DataPaths:
     """All on-disk locations the app reads/writes, rooted at one data directory.
 
