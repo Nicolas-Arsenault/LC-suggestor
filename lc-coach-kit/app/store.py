@@ -141,7 +141,8 @@ def save_log(path: Path, log: dict) -> None:
 
 
 def ensure_backup(log_path: Path, backup_dir: Path, today: date | None = None) -> Path | None:
-    """Copy the log to `backup_dir/lc-log.<today>.json` unless that file already exists.
+    """Copy a data file to `backup_dir/<stem>.<today><suffix>` unless that file already exists
+    (works for lc-log.json, lc-coach-log.json and lc-coach-log.md alike).
 
     Returns the new backup path, or None if today's backup was already present.
     Called once at app start, before any write. Raises StoreError if the log is missing.
@@ -150,7 +151,7 @@ def ensure_backup(log_path: Path, backup_dir: Path, today: date | None = None) -
         raise StoreError(f"cannot back up {log_path}: file not found")
     today = today or date.today()
     backup_dir.mkdir(parents=True, exist_ok=True)
-    target = backup_dir / f"{log_path.stem}.{today.isoformat()}.json"
+    target = backup_dir / f"{log_path.stem}.{today.isoformat()}{log_path.suffix}"
     if target.exists():
         return None
     shutil.copy2(log_path, target)

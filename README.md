@@ -50,17 +50,27 @@ There is no CD step: this is a local app with no deploy target.
 - `lc-coach-kit/data/lc-coach-log.json` — derived cache; if it disagrees with `lc-log.json`, the log wins.
 
 ## Status
-| Milestone | State |
-|---|---|
-| 1. Storage + import (`app/store.py`, `app/patterns.py`) | done |
-| 2. Stats (`app/stats.py`) | done |
-| 3. Decisions (`app/decisions.py`, `app/state.py`) | done |
-| 4. Re-solve queue (`app/queue.py`) | done |
-| 5. Batch generation (`app/batch.py`) | done |
-| 6. API + web UI (`app/main.py`, `app/service.py`, `static/`) | done |
-| 7. Claude CLI integration (`app/llm.py`) | done |
-| 8. AI debrief + recognition library (`llm.debrief`, `app/library.py`) | done |
-| 9. Topic tags, opt-in (`app/tags.py`) | done |
-| 10. Readiness | pending |
+All 10 milestones are built:
+1. storage + import
+2. stats
+3. decisions
+4. re-solve queue
+5. batches
+6. API + UI
+7. Claude CLI
+8. debrief
+9. topic tags
+10. readiness + markdown mirror
+
+## Daily use
+1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.
+2. Solve cold, using the pre-code gate and the trace ritual (shown under the batch).
+3. **Log** from a batch row. Describe it in plain words (the CLI fills the form) or *enter manually*, then **Save**.
+   On a miss the re-solve is scheduled (3d → 7d → 16d).
+4. Stuck? **Debrief**: paste your code and where you got stuck. Optionally add the new reframe to your library.
+5. **Progress**: readiness checklist, pattern statuses, weaknesses, queue, entries (edit/delete),
+   and topic tags (optional fetch).
+Band and focus decisions are applied automatically once there is enough data, and the reason is always shown.
+Tick **Timed mock** when logging a mock interview.
 
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).

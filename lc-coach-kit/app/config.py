@@ -140,3 +140,29 @@ class BatchConfig:
 
 
 BATCH = BatchConfig()
+
+
+@dataclass(frozen=True)
+class ReadinessConfig:
+    """SPEC "Definition of big-tech ready" — all five must hold.
+
+    1 band: band low >= ready_band_low, and >= band_clean_min of the trailing 12 cold attempts
+      rated >= ready_band_low are cold-clean (8/12 ≈ 65%).
+    2 coverage: every core pattern (patterns.CORE_PATTERNS) graduated.
+    3 mixed recognition: >= mixed_rate cold-clean over tail-served cold attempts in the decision
+      window, with at least mixed_min_samples of them (our minimum; SPEC gives none).
+    4 leaks: < leak_rate of in-window cold misses are execution/reading, with at least
+      leak_min_cold cold attempts in the window (our minimum).
+    5 performance: >= mocks_needed clean entries tagged with the "Mock" topic.
+    """
+
+    ready_band_low: int = 1700
+    band_clean_min: int = 8
+    mixed_rate: float = 0.70
+    mixed_min_samples: int = 10
+    leak_rate: float = 0.15
+    leak_min_cold: int = 10
+    mocks_needed: int = 5
+
+
+READINESS = ReadinessConfig()
