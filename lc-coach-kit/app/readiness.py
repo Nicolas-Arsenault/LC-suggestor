@@ -1,6 +1,6 @@
 """SPEC finish line: the five "big-tech ready" criteria, each with its current numbers.
 
-Pure: (state, live entries, slot_of, today) → list of Criterion. Shown as a checklist on
+Pure: (state, live entries, slot_of, today, pattern skills) → list of Criterion. Shown as a checklist on
 Progress and summarized ("2/5 ready") on Today. Thresholds: config.ReadinessConfig.
 Only LIVE entries (after the stats baseline) count — history is failure-biased.
 """
@@ -12,7 +12,8 @@ from datetime import date
 
 from .config import READINESS, STATS, ReadinessConfig, StatsConfig
 from .decisions import LEAK_BUCKETS, SlotOf
-from .patterns import CORE_PATTERNS, PATTERNS, is_mock
+from .patterns import CORE_PATTERNS, is_mock
+from .skill import PatternSkill
 from .state import CoachState
 from .stats import REASON_TO_BUCKET, decision_window, is_clean, is_cold, is_cold_clean, newest_first
 
@@ -30,7 +31,7 @@ class Criterion:
 
 
 def evaluate(state: CoachState, live: list[dict], slot_of: SlotOf, today: date,
-             cfg: ReadinessConfig = READINESS, scfg: StatsConfig = STATS) -> list[Criterion]:
+             skills: dict[str, PatternSkill], cfg: ReadinessConfig = READINESS, scfg: StatsConfig = STATS) -> list[Criterion]:
     out: list[Criterion] = []
 
     # 1. Band: sustaining 1700+ with >= 8/12 cold-clean at that level.
@@ -44,13 +45,14 @@ def evaluate(state: CoachState, live: list[dict], slot_of: SlotOf, today: date,
         f"band {state.band[0]}–{state.band[1]} · {clean}/{len(window)} cold-clean at {cfg.ready_band_low}+",
         f"band ≥ {cfg.ready_band_low} and ≥ {cfg.band_clean_min}/{scfg.trailing_n} cold-clean"))
 
-    # 2. Coverage: all core patterns graduated.
-    grads = [p for p in CORE_PATTERNS if state.status(p) == "graduated"]
-    missing = [PATTERNS[p] for p in CORE_PATTERNS if p not in grads]
+    # 2. Coverage: every core pattern rated at the band's bar (skill.py "passing").
+    passing = [p for p in CORE_PATTERNS if skills[p].passing]
+    weakest = sorted((skills[p] for p in CORE_PATTERNS if not skills[p].passing), key=lambda s: -s.priority)
     out.append(Criterion(
-        "coverage", "All core patterns graduated", not missing,
-        f"{len(grads)}/{len(CORE_PATTERNS)} graduated" + (f" · next: {', '.join(missing[:3])}" if missing else ""),
-        f"{len(CORE_PATTERNS)}/{len(CORE_PATTERNS)}"))
+        "coverage", "All core patterns passing", not weakest,
+        f"{len(passing)}/{len(CORE_PATTERNS)} rated ≥ {state.band[1]}"
+        + (" · weakest: " + ", ".join(f"{s.label} {round(s.rating)}" for s in weakest[:3]) if weakest else ""),
+        f"{len(CORE_PATTERNS)}/{len(CORE_PATTERNS)} rated ≥ band top, ≥ 5 attempts each"))
 
     # 3. Cross-pattern cold recognition in the mixed tail.
     win = decision_window(live, today, scfg)

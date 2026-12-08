@@ -77,14 +77,13 @@ class Coach:
     def _state(self, log: dict) -> CoachState:
         if not self.paths.coach_log.exists():
             raise store.StoreError("lc-coach-log.json is required to seed band/focus")
-        return load_state(self.paths.coach_log, self._baseline(log))
+        return load_state(self.paths.coach_log, self._baseline(log), log["entries"], self.today())
 
     def _queue(self, log: dict) -> list[queue.QueueItem]:
         return queue.build_queue(log["entries"], self.index, self._coach().get("resolve_queue"))
 
     def _evaluate(self, log: dict, state: CoachState) -> decisions.Evaluation:
-        return decisions.evaluate(state, stats.live_entries(log), self.today(),
-                                  make_slot_of(state, self.index))
+        return decisions.evaluate(state, log["entries"], self._baseline(log), self.today())
 
     def _decide_and_save(self, log: dict) -> decisions.Evaluation:
         """Re-evaluate after a change, apply fired decisions, persist state, refresh the md mirror."""
@@ -95,14 +94,18 @@ class Coach:
         self._write_md(log, new_state)
         return ev
 
-    def _readiness(self, log: dict, state: CoachState) -> list[readiness.Criterion]:
-        return readiness.evaluate(state, stats.live_entries(log), make_slot_of(state, self.index), self.today())
+    def _readiness(self, log: dict, state: CoachState,
+                   ev: decisions.Evaluation | None = None) -> list[readiness.Criterion]:
+        ev = ev or self._evaluate(log, state)
+        return readiness.evaluate(state, stats.live_entries(log), make_slot_of(state, self.index),
+                                  self.today(), ev.skills)
 
     def _write_md(self, log: dict, state: CoachState) -> None:
         """Regenerate lc-coach-log.md (human-readable mirror)."""
         live = stats.live_entries(log)
-        text = dashboard_md.render(self.today(), state, self._evaluate(log, state),
-                                   stats.trailing_clean_rate(live), self._readiness(log, state),
+        ev = self._evaluate(log, state)
+        text = dashboard_md.render(self.today(), state, ev,
+                                   stats.trailing_clean_rate(live), self._readiness(log, state, ev),
                                    self._queue(log), log["entries"])
         dashboard_md.write(self.md_path, text)
 
@@ -120,7 +123,8 @@ class Coach:
         log = self._log()
         state = self._state(log)
         due = queue.due_items(self._queue(log), self.today())
-        return llm.build_digest(log["entries"], stats.live_entries(log), state, due, self.today())
+        return llm.build_digest(log["entries"], stats.live_entries(log), state, due, self.today(),
+                                skills=self._evaluate(log, state).skills)
 
     def _cli_focus_picker(self, candidates: list[dict], focus: str, k: int) -> list[str]:
         if not self.llm_available():
@@ -156,7 +160,8 @@ class Coach:
         state = self._state(log)
         ev = self._evaluate(log, state)
         due = queue.due_items(self._queue(log), self.today())
-        ready = self._readiness(log, state)
+        ready = self._readiness(log, state, ev)
+        fs = ev.skills.get(state.focus)
         return {
             "band": state.band,
             "band_message": ev.band.message,
@@ -164,7 +169,9 @@ class Coach:
             "focus": state.focus,
             "focus_label": PATTERNS.get(state.focus, state.focus),
             "focus_message": ev.focus.message,
-            "focus_suggestion": {"pattern": ev.suggestion.chosen, "why": ev.suggestion.why},
+            "focus_rating": round(fs.rating) if fs else None,
+            "focus_bar": state.band[1],
+            "focus_why": ev.choice.why,
             "due_count": len(due),
             "has_batch": bool(state.last_batch.get("items")),
             "readiness_met": sum(c.met for c in ready),
@@ -175,21 +182,14 @@ class Coach:
         log = self._log()
         state = self._state(log)
         history, live = stats.split_by_baseline(log)
-        pstats = stats.pattern_stats(live, self.today())
         trailing = stats.trailing_clean_rate(live)
-        patterns = []
-        for key, label in PATTERNS.items():
-            if key == "other":
-                continue
-            s = pstats.get(key)
-            patterns.append({
-                "pattern": key, "label": label, "status": state.status(key),
-                "attempts": s.attempts if s else 0,
-                "fail_rate": s.weighted_fail_rate if s else None,
-                "needs_probe": s.needs_probe if s else True,
-            })
+        ev = self._evaluate(log, state)
+        # weakest (highest interview-weighted gap) first; passing patterns last
+        patterns = [s.to_dict() for s in sorted(ev.skills.values(), key=lambda s: (-s.priority, s.label))]
         return {
             "patterns": patterns,
+            "bar": state.band[1],
+            "focus": state.focus,
             "buckets_live": stats.bucket_counts(live, self.today()),
             "buckets_history": stats.bucket_counts(history),
             "trailing": {"clean": trailing.clean, "total": trailing.total},
@@ -199,7 +199,7 @@ class Coach:
             "recent": stats.newest_first(log["entries"])[:10],
             "queue": [{"slug": i.slug, "name": i.name, "due": i.due.isoformat(), "stage": i.stage,
                        "misses": i.misses, "url": i.url} for i in self._queue(log)],
-            "readiness": [c.to_dict() for c in self._readiness(log, state)],
+            "readiness": [c.to_dict() for c in self._readiness(log, state, ev)],
             "live_count": len(live),
             "history_count": len(history),
         }
@@ -218,9 +218,13 @@ class Coach:
             state = self._state(log)
             due = queue.due_items(self._queue(log), self.today())
             rng = random.Random(seed if seed is not None else self.now_ms())
+            skills = self._evaluate(log, state).skills
+            fs = skills.get(state.focus)
             out = batch_mod.generate_batch(state, log["entries"], self.index, due, rng,
                                            tags=self._tags(), coach=self._coach(),
-                                           focus_picker=self.focus_picker)
+                                           focus_picker=self.focus_picker,
+                                           focus_rating=fs.rating if fs else None,
+                                           unsettled={p for p, s in skills.items() if not s.passing})
             batch_mod.record_served(state, out)
             state.last_batch = {"date": self.today().isoformat(),
                                 "items": [i.public() for i in out.items],

@@ -1,0 +1,168 @@
+"""Per-pattern skill ratings for the current band — the core of focus selection.
+
+Replaces the one-way "graduated" status (user decision 2026-12-07): every pattern always has a
+rating that can rise or fall, so practice is continuous.
+
+Rating model (Elo-style performance rating, see config.SkillConfig):
+    Σ_i w_i·(score_i − E(S, R_i)) + w0·(0.5 − E(S, R0)) = 0,   E(S,R) = 1/(1 + 10^((R − S)/400))
+- R_i: the problem's rating (band midpoint if unknown). Difficulty enters through E: a miss on
+  a hard problem lowers S less than a miss on an easy one; a clean solve of a hard one raises it more.
+- score_i: clean 1 · solved-messy 0.5 · miss 0.
+- w_i = recency (stats.recency_weight) × kind (redo/drill 0.5) × era (pre-baseline history 0.5).
+- prior: w0 pseudo-attempts at R0 = band low pull a thinly-sampled pattern toward the floor.
+The left side decreases monotonically in S, so the root is unique; we find it by bisection.
+
+Focus (interview-optimizing): among core patterns that are NOT passing, priority =
+gap-to-bar × interview weight (1 + min(asked-topic frequency, 20) / 20). The current focus is sticky
+until it passes; a passing pattern that decays becomes a candidate again.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import date
+
+from .config import SKILL, SkillConfig
+from .patterns import CORE_PATTERNS, PATTERN_FREQUENCY, PATTERNS, patterns_for_entry
+from .stats import is_clean, recency_weight
+
+REDO_KINDS = frozenset({"redo", "drill"})
+
+
+@dataclass
+class PatternSkill:
+    pattern: str
+    rating: float
+    attempts: int          # raw number of attempts mapped to this pattern (any era/kind)
+    weighted_n: float      # Σ w (data weight, excluding the prior)
+    fail_rate: float | None  # weighted share of non-clean outcomes; None without data
+    passing: bool
+    gap: float             # max(0, band top − rating)
+    priority: float        # gap × interview weight (0 when passing)
+
+    @property
+    def label(self) -> str:
+        return PATTERNS.get(self.pattern, self.pattern)
+
+    def state(self, cfg: SkillConfig = SKILL) -> str:
+        """UI bucket: passing | near (within near_margin) | below | probe (too few attempts)."""
+        if self.passing:
+            return "passing"
+        if self.attempts < cfg.min_attempts:
+            return "probe"
+        return "near" if self.gap <= cfg.near_margin else "below"
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d.update(label=self.label, state=self.state(), rating=round(self.rating))
+        return d
+
+
+def expected(skill: float, rating: float) -> float:
+    return 1.0 / (1.0 + 10 ** ((rating - skill) / 400.0))
+
+
+def outcome_score(entry: dict, cfg: SkillConfig = SKILL) -> float:
+    if is_clean(entry):
+        return 1.0
+    return cfg.messy_score if entry["solved"] else 0.0
+
+
+def solve_rating(samples: list[tuple[float, float, float]], prior_rating: float,
+                 cfg: SkillConfig = SKILL) -> float:
+    """samples = [(weight, problem_rating, score)]. Returns S solving the weighted equation."""
+    def f(s: float) -> float:
+        total = cfg.prior_weight * (0.5 - expected(s, prior_rating))
+        for w, r, sc in samples:
+            total += w * (sc - expected(s, r))
+        return total  # decreasing in s
+
+    lo, hi = cfg.search_lo, cfg.search_hi
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if f(mid) > 0:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+FREQ_CAP = 20.0  # % — Arrays & hashing (53%) is a catch-all tag on half of all problems
+
+
+def interview_weight(pattern: str) -> float:
+    """1 + min(frequency, 20)/20: Arrays & hashing → 2.0, DP 1.75, graphs 1.6, greedy 1.45,
+    union-find 1.15, tries 1.1. Capped so an untested catch-all tag can't outrank a pattern
+    with a demonstrated gap (e.g. union-find after 6 straight misses)."""
+    return 1.0 + min(PATTERN_FREQUENCY.get(pattern, 0), FREQ_CAP) / 20.0
+
+
+def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today: date,
+                  cfg: SkillConfig = SKILL) -> dict[str, PatternSkill]:
+    """Rate every pattern (all keys except "other") for `band`. Pure.
+
+    Entries before `baseline_ts` count with history_weight; redo/drill with redo_weight.
+    Patterns with no attempts get the prior rating (band low) and are never passing.
+    """
+    low, high = band
+    mid = (low + high) / 2
+    samples: dict[str, list[tuple[float, float, float]]] = {p: [] for p in PATTERNS if p != "other"}
+    counts = {p: 0 for p in samples}
+    for e in entries:
+        w = recency_weight(e, today)
+        if e["kind"] in REDO_KINDS:
+            w *= cfg.redo_weight
+        if e["ts"] < baseline_ts:
+            w *= cfg.history_weight
+        r = e["rating"] if e["rating"] is not None else mid
+        sc = outcome_score(e, cfg)
+        for p in patterns_for_entry(e):
+            if p in samples:
+                samples[p].append((w, float(r), sc))
+                counts[p] += 1
+    out: dict[str, PatternSkill] = {}
+    for p, smp in samples.items():
+        rating = solve_rating(smp, float(low), cfg)
+        wn = sum(w for w, _, _ in smp)
+        fail = (sum(w * (1 - sc) for w, _, sc in smp) / wn) if wn else None
+        passing = rating >= high and counts[p] >= cfg.min_attempts
+        gap = 0.0 if passing else max(0.0, high - rating)
+        # an under-sampled pattern already rated above the bar still needs attempts:
+        # give it a minimal priority (1 point) so it isn't ignored, without faking its gap
+        priority = 0.0 if passing else max(gap, 1.0) * interview_weight(p)
+        out[p] = PatternSkill(p, rating, counts[p], wn, fail, passing, gap, priority)
+    return out
+
+
+@dataclass
+class FocusChoice:
+    chosen: str
+    previous: str
+    switched: bool
+    why: str
+
+
+def choose_focus(skills: dict[str, PatternSkill], current: str | None) -> FocusChoice:
+    """Sticky, interview-weighted focus selection over CORE_PATTERNS.
+
+    - current focus is a core pattern that isn't passing → keep it (upskill until passing)
+    - else pick the highest priority (gap × interview weight) non-passing core pattern;
+      ties → more interview-frequent, then name
+    - every core pattern passing → keep current (the band raise handles moving forward)
+    """
+    cur = current if current in CORE_PATTERNS else None
+    if cur and not skills[cur].passing:
+        s = skills[cur]
+        fail = f", {s.fail_rate:.0%} not clean" if s.fail_rate is not None else ""
+        return FocusChoice(cur, cur, False,
+                           f"stays the focus until it passes · {s.attempts} attempts{fail}")
+    cands = [skills[p] for p in CORE_PATTERNS if not skills[p].passing]
+    if not cands:
+        keep = cur or CORE_PATTERNS[0]
+        return FocusChoice(keep, current or "", False, "every core pattern is passing")
+    best = max(cands, key=lambda s: (s.priority, PATTERN_FREQUENCY.get(s.pattern, 0), s.pattern))
+    why = (f"largest interview-weighted gap: {round(best.gap)} below the bar × "
+           f"{interview_weight(best.pattern):.1f} interview weight")
+    if cur and skills[cur].passing:
+        why = f"{PATTERNS[cur]} is now passing; next: " + why
+    return FocusChoice(best.pattern, current or "", best.pattern != current, why)

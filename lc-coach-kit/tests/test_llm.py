@@ -109,12 +109,13 @@ def test_timeout(tmp_path):
 # ---------- digest ----------
 
 def test_digest_is_bounded_and_recent_only():
-    st = CoachState(band=[1600, 1750], band_since_ts=0, focus="greedy_exchange", focus_since_ts=0,
-                    pattern_status={"two_pointers": "graduated", "union_find": "weak"})
+    from app.skill import rate_patterns
+    st = CoachState(band=[1600, 1750], band_since_ts=0, focus="greedy_exchange", focus_since_ts=0)
     entries = [make_entry(id=f"e{i}", ts=i, name=f"Problem {i}") for i in range(100)]
-    d = llm.build_digest(entries, entries, st, [], date(2026, 12, 1))
+    skills = rate_patterns(entries, 0, st.band, date(2026, 12, 1))
+    d = llm.build_digest(entries, entries, st, [], date(2026, 12, 1), skills=skills)
     assert "Problem 99" in d and "Problem 84" not in d        # last 15 only
-    assert "Band 1600-1750" in d and "Two pointers" in d and "Union-find" in d
+    assert "Band 1600-1750" in d and "Pattern ratings vs bar 1750" in d
     assert len(llm.build_digest(entries, entries, st, [], date(2026, 12, 1), max_chars=300)) <= 300
 
 

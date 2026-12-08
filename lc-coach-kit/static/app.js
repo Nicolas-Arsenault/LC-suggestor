@@ -52,7 +52,9 @@ async function showToday() {
     h("p", { class: "big" }, fmtBand(t.band)),
     h("p", { class: "line muted" }, t.band_message),
     h("h1", {}, "Focus"),
-    h("p", { class: "line" }, t.focus_label, h("br"), h("span", { class: "muted small" }, t.focus_message)),
+    h("p", { class: "line" }, t.focus_label,
+      t.focus_rating !== null ? h("span", { class: "muted" }, ` · ${t.focus_rating} → ${t.focus_bar}`) : null,
+      h("br"), h("span", { class: "muted small" }, t.focus_why)),
     h("h1", {}, "Big-tech readiness"),
     h("p", { class: "line" }, `${t.readiness_met}/${t.readiness_total} criteria met`,
       h("a", { class: "link small", href: "#progress", style: "margin-left:10px" }, "details")),
@@ -156,7 +158,7 @@ function entryForm(initial, onSave, saveLabel = "Save") {
 function savedMessage(r) {
   const msgs = [r.scheduled ? `Logged. Re-solve scheduled for ${r.scheduled}.` : "Clean — logged."];
   if (r.band_action === "raise" || r.band_action === "lower") msgs.push(r.band_message);
-  if (["graduate", "fast_track", "stuck"].includes(r.focus_action)) msgs.push(r.focus_message);
+  if (r.focus_action === "switch") msgs.push(r.focus_message);
   return h("div", { class: "notice" }, msgs.map((m) => h("div", {}, m)));
 }
 
@@ -220,10 +222,12 @@ async function showProgress() {
         h("span", { class: c.met ? "ok" : "" }, `${c.met ? "✓" : "○"} ${c.label}`),
         h("span", { class: "muted", title: `target: ${c.target}` }, c.value))))),
     h("section", {},
-      h("h1", {}, "Patterns"),
+      h("h1", {}, `Pattern ratings (bar ${p.bar})`),
+      h("p", { class: "muted small" }, "Weakest for interviews first. Green = passing · amber = within 100 · red = below · grey = fewer than 5 attempts."),
       h("div", { class: "chips" }, p.patterns.map((x) =>
-        h("span", { class: `chip ${x.status}`, title: `${x.attempts} attempts · fail ${pct(x.fail_rate)}` },
-          `${x.label} · ${x.status}`)))),
+        h("span", { class: `chip ${x.state}${x.pattern === p.focus ? " focus" : ""}`,
+                    title: `${x.attempts} attempts · fail ${pct(x.fail_rate)} · ${x.state}` },
+          `${x.label} · ${x.rating}`)))),
     h("section", {},
       h("h1", {}, live ? "Weakness buckets (since baseline)" : "Weakness buckets (history)"),
       bucketBar(live ? p.buckets_live : p.buckets_history)),

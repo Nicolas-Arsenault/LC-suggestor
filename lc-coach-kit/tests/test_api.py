@@ -17,7 +17,6 @@ RATINGS = [{"rating": 1500 + i, "title": f"Problem {i}", "slug": f"p{i}"} for i 
 RATINGS.append({"rating": 1625.4, "title": "Happy Students", "slug": "happy-students"})
 
 COACH = {"meta": {"band": [1600, 1750]},
-         "pattern_status": {"intervals_sweep": {"status": "acquiring"}},
          "resolve_queue": [], "problems": [], "still_open_proposed": []}
 
 
@@ -44,11 +43,13 @@ def test_startup_creates_backups(paths, client):
     assert names == {"lc-log.2026-12-20.json", "lc-coach-log.2026-12-20.json"}
 
 
-def test_today_with_only_history_is_collecting(client):
+def test_today_with_only_history_holds_and_rates_focus(client):
+    from app.patterns import CORE_PATTERNS
     t = client.get("/api/today").json()
     assert t["band"] == [1600, 1750]
-    assert t["band_message"] == "collecting data: 0/10"
-    assert t["focus"] == "intervals_sweep"
+    assert t["band_message"].startswith(f"Holding 1600–1750 · 0/{len(CORE_PATTERNS)} patterns passing")
+    assert t["focus"] in CORE_PATTERNS and t["focus_bar"] == 1750
+    assert isinstance(t["focus_rating"], int) and t["focus_why"]
     assert t["due_count"] == 1          # the old Happy Students miss is due
 
 
@@ -89,13 +90,15 @@ def test_update_and_delete(client, paths):
     assert client.put("/api/entries/nope", json={"note": "x"}).status_code == 404
 
 
-def test_logging_ten_clean_raises_band_and_persists_state(client, paths):
+def test_logging_ten_misses_lowers_band_and_persists_state(client, paths):
     for i in range(10):
-        client.post("/api/entries", json={"name": f"Problem {120 + i}", "solved": True})
+        client.post("/api/entries", json={"name": f"Problem {120 + i}", "solved": False,
+                                          "reason": "pattern", "topics": ["Greedy"]})
     t = client.get("/api/today").json()
-    assert t["band"] == [1700, 1850]
+    assert t["band"] == [1500, 1650]
     raw = json.loads(paths.coach_log.read_text())
-    assert raw["app_state"]["band_history"][0]["why"].startswith("Raised to 1700–1850")
+    assert raw["app_state"]["band_history"][0]["why"].startswith("Lowered to 1500–1650")
+    assert "pattern_status" not in raw["app_state"]
     assert raw["meta"] == COACH["meta"]                 # other keys preserved
 
 
@@ -118,7 +121,10 @@ def test_progress_view(client):
     assert p["history_count"] == 1 and p["live_count"] == 0
     assert p["buckets_history"]["recognition"]["count"] == 1
     assert p["queue"][0]["slug"] == "happy-students"
-    assert any(x["pattern"] == "intervals_sweep" and x["status"] == "acquiring" for x in p["patterns"])
+    assert p["bar"] == 1750 and p["focus"]
+    greedy = next(x for x in p["patterns"] if x["pattern"] == "greedy_exchange")
+    assert greedy["attempts"] == 1 and greedy["rating"] < 1600 and greedy["state"] == "probe"
+    assert {x["state"] for x in p["patterns"]} <= {"passing", "near", "below", "probe"}
 
 
 def test_import_merges_by_id(client, paths):
@@ -174,5 +180,6 @@ def test_batch_uses_cli_focus_picker(paths):
     cli = Picker(None)
     c = TestClient(create_app(coach=Coach(paths, clock=lambda: NOW, cli=cli)))
     b = c.post("/api/batch", params={"seed": 1}).json()
-    assert cli.prompts and "Intervals / sweep" in cli.prompts[0]
+    focus_label = c.get("/api/today").json()["focus_label"]
+    assert cli.prompts and f'"{focus_label}"' in cli.prompts[0]
     assert len([i for i in b["items"] if not i["resolve"]]) == 6

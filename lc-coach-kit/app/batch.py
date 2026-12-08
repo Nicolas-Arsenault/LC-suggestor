@@ -1,15 +1,18 @@
 """Batch generation (batch_prompt.md): band → interview-class filter → ~70% focus + ~30% mixed
 tail → due re-solves → no repeats → output WITHOUT topic labels (cold).
 
-Pure: everything (state, entries, ratings, tags, rng) is passed in; the API layer persists the
-returned `served` slots into CoachState so decisions can tell unlabeled (tail) encounters apart.
+Pure: everything (state, entries, ratings, tags, rng, focus rating) is passed in; the API layer
+persists the returned `served` slots into CoachState so readiness can tell mixed-tail attempts apart.
+
+Difficulty: focus slots sit at the focus pattern's OWN rating window (skill.py), the mixed tail
+in the band (the probe at its very top).
 
 Pattern knowledge: zerotrac has no tags. If `tags` (data/tags_cache.json: slug → LeetCode topic
 tag slugs, milestone 9) knows a problem, it's used to (a) find focus problems, (b) DROP exotic
 topics, (c) weight the tail by asked-topic frequency. Problems with no cached tags are "unknown":
 they can fill any slot, and an optional `focus_picker` (the Claude CLI, milestone 7) may choose
 focus problems among them. Without tags or picker, focus slots fall back to edge-biased random
-in-band problems and the batch reports `focus_tagged < focus_slots` honestly.
+problems in the focus window and the batch reports `focus_tagged < focus_slots` honestly.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .config import BATCH, BatchConfig
+from .config import BATCH, SKILL, BatchConfig, SkillConfig
 from .patterns import PATTERN_FREQUENCY, RatingsIndex, normalize_slug
 from .queue import QueueItem
 from .state import CoachState
@@ -126,8 +129,15 @@ def _window(cands: list[dict], lo: int, hi: int) -> list[dict]:
 def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                    due: list[QueueItem], rng: random.Random, tags: Tags | None = None,
                    coach: dict | None = None, focus_picker: FocusPicker | None = None,
-                   cfg: BatchConfig = BATCH) -> Batch:
+                   focus_rating: float | None = None, unsettled: set[str] | None = None,
+                   cfg: BatchConfig = BATCH, kcfg: SkillConfig = SKILL) -> Batch:
     """Compose one batch. Raises nothing for thin data: it returns fewer items plus a note.
+
+    - Focus slots come from [focus_rating, focus_rating + focus_window] — the focus pattern's own
+      level (skill.py), which may sit below the band. None → the band's low edge.
+    - Tail slots stay in the band. The single probe (top of the band) is a tail slot: it checks
+      band readiness across patterns. Tail weight = 1 + asked-topic frequency, ×2 when a tagged
+      pattern is in `unsettled` (not passing / too few attempts), to re-test decayed or unknown ones.
 
     Order of the returned items: due re-solves first (most overdue), then new problems in a
     shuffled order (so focus vs tail position doesn't leak which is which).
@@ -136,12 +146,14 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     notes: list[str] = []
     excluded = excluded_slugs(entries, state, coach, index)
     low, high = state.band
-    off = state.focus_rating_offset
+    unsettled = unsettled or set()
+    f_lo = round(focus_rating) if focus_rating is not None else low
+    f_hi = f_lo + kcfg.focus_window
 
     pool = [x for x in index.by_slug.values()
             if x["slug"] not in excluded and is_interview_class(x["slug"], x["title"], tags)]
     band_pool = [x for x in pool if low <= x["rating"] <= high]
-    focus_pool = [x for x in pool if low + off <= x["rating"] <= high + off]
+    focus_pool = [x for x in pool if f_lo <= x["rating"] <= f_hi]
 
     n_focus = round(cfg.size * cfg.focus_share)
     n_tail = cfg.size - n_focus
@@ -170,18 +182,12 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
             got += 1
         return got
 
-    # --- focus slots ---
+    # --- focus slots: at the focus pattern's own level ---
     focus = state.focus
     tagged_focus = [c for c in focus_pool if focus in (patterns_of(c["slug"], tags) or set())]
-    focus_tagged = 0
-    # probe slot(s): very top of the (focus) band, readiness check
-    probe_src = tagged_focus or focus_pool
-    got = draw(_window(probe_src, high + off - cfg.probe_width, high + off), min(cfg.probes, n_focus), "focus")
-    if tagged_focus:
-        focus_tagged += got
-    remaining = n_focus - got
-    k = edge_first(tagged_focus, low + off, high + off, remaining, "focus")
-    focus_tagged += k
+    remaining = n_focus
+    k = edge_first(tagged_focus, f_lo, f_hi, remaining, "focus")
+    focus_tagged = k
     remaining -= k
     if remaining and focus_picker:
         unknown = [c for c in focus_pool if patterns_of(c["slug"], tags) is None and c["slug"] not in taken]
@@ -198,21 +204,25 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
         focus_tagged += min(len(picked), remaining)
         remaining -= min(len(picked), remaining)
     if remaining:
-        remaining -= edge_first(focus_pool, low + off, high + off, remaining, "focus")
-        notes.append("not enough tagged focus problems — some focus slots are untagged in-band picks "
-                     "(fetch topic tags to improve)")
+        remaining -= edge_first(focus_pool, f_lo, f_hi, remaining, "focus")
+        notes.append(f"not enough tagged focus problems — some focus slots are untagged picks in "
+                     f"{f_lo}–{f_hi} (fetch topic tags to improve)")
 
-    # --- mixed tail: full spectrum, weighted toward asked-topic frequency when tags are known ---
+    # --- mixed tail: in the band, weighted toward asked-topic frequency and unsettled patterns ---
     def tail_weight(c: dict) -> float:
         pats = patterns_of(c["slug"], tags)
         if not pats:
             return 5.0  # unknown → neutral weight
-        return 1.0 + max(PATTERN_FREQUENCY.get(p, 0) for p in pats)
+        w = 1.0 + max(PATTERN_FREQUENCY.get(p, 0) for p in pats)
+        return w * 2 if pats & unsettled else w
 
-    edge_first(band_pool, low, high, n_tail + remaining, "tail", tail_weight)
+    tail_k = n_tail + remaining
+    # probe slot(s): very top of the band — a cross-pattern readiness check
+    tail_k -= draw(_window(band_pool, high - cfg.probe_width, high), min(cfg.probes, tail_k), "tail", tail_weight)
+    edge_first(band_pool, low, high, tail_k, "tail", tail_weight)
 
     if len(chosen) < cfg.size:
-        notes.append(f"only {len(chosen)} new problems available in {low}–{high}")
+        notes.append(f"only {len(chosen)} new problems available (band {low}–{high}, focus {f_lo}–{f_hi})")
 
     rng.shuffle(chosen)
     items = [BatchItem(i.slug, i.name, i.rating, i.url, resolve=True) for i in due[: cfg.max_resolves]]
@@ -227,7 +237,7 @@ def record_served(state: CoachState, batch: Batch) -> CoachState:
     """Merge a batch's slots into state.served WITHOUT overwriting existing slots.
 
     A problem first served in the tail keeps "tail" even when it later returns as a re-solve —
-    otherwise the original cold attempt would lose its unlabeled-encounter credit (rule A).
+    otherwise the original cold attempt would lose its mixed-batch credit (readiness criterion 3).
     Mutates and returns `state`.
     """
     for slug, slot in batch.served.items():

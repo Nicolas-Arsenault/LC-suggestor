@@ -49,9 +49,11 @@ PATTERNS: dict[str, str] = {
 }
 
 # Approximate big-tech asked-topic frequency (%) per pattern, from interview_class_filter.md.
-# Only used to break ties in focus selection. Patterns the filter doesn't list get small values.
+# Used for the focus priority (skill.interview_weight), tie-breaks and tail weighting.
+# Intervals/sweep isn't listed in the filter doc; 6 puts it with sliding window/heap.
+# Patterns the filter doesn't list get small values.
 PATTERN_FREQUENCY: dict[str, float] = {
-    "arrays_hashing": 53, "dp_general": 15, "intervals_sweep": 14, "graph_bfs_dfs": 12,
+    "arrays_hashing": 53, "dp_general": 15, "intervals_sweep": 6, "graph_bfs_dfs": 12,
     "binary_search_on_answer": 9, "greedy_exchange": 9, "tree_dfs": 9, "two_pointers": 9,
     "stack_monotonic": 7, "heap": 6, "sliding_window": 6, "prefix_difference_array": 5,
     "bit_manipulation": 5, "design_lld": 4, "union_find": 3, "backtracking": 3,
