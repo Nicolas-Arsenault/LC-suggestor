@@ -22,6 +22,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/tags.py` | Opt-in, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
 | `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
+| `app/bootstrap.py` | First-run setup for `./run.sh`: creates missing data files, downloads public ratings once. |
 | `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
@@ -321,6 +322,21 @@ The app's live state is `app_state`. The coach's original keys (`pattern_status`
   in the log-derived queue, and `problems`/`still_open_proposed` are never served.
 - They're not rewritten, so the original assessment stays intact. If they disagree with the log,
   `lc-log.json` wins.
+
+## First-run setup (`bootstrap.py`)
+`./run.sh` runs `python -m app.bootstrap <data dir>` before starting the server, so a fresh clone works with
+one command. It creates **only missing** files and never overwrites:
+| File | Created as |
+|---|---|
+| `lc-log.json` | a copy of `lc-log.example.json` (empty log, `startLow` 1600) |
+| `lc-coach-log.json` | `{"meta": {"band": [startLow, startLow+150]}}`; focus is then seeded from pattern ratings |
+| `zerotrac_ratings.json` | downloaded once from the public zerotrac dataset (`data.json`), converted to `[{rating, title, slug}]` |
+- **External call:** one GET to `raw.githubusercontent.com` with a generic User-Agent; no user data is sent.
+- **Failure:** a failed download, or one with < 500 problems, stops `run.sh` with a clear message and writes no
+  ratings file. Rerun when online.
+
+## Logo
+`static/logo.svg` (a rising step line toward a target dot) is used as the nav brand and the favicon.
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy

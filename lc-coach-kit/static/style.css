@@ -18,7 +18,9 @@ nav {
   display: flex; justify-content: center; gap: 28px; padding: 18px 16px;
   border-bottom: 1px solid var(--line);
 }
+nav { align-items: center; }
 nav a { color: var(--muted); text-decoration: none; }
+nav a.brand { display: flex; margin-right: 4px; }
 nav a.active { color: var(--fg); font-weight: 600; }
 main { max-width: 640px; margin: 0 auto; padding: 32px 20px 80px; }
 h1 { font-size: 15px; font-weight: 500; color: var(--muted); margin: 0 0 4px; }

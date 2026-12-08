@@ -1,8 +1,29 @@
-# LC Suggestor — local LeetCode coaching tool
+<p align="center"><img src="lc-coach-kit/static/logo.svg" width="64" height="64" alt="LC Coach logo"></p>
 
-A local, single-user tool that picks weakness-weighted LeetCode practice batches, tracks
-patterns, schedules spaced re-solves, and runs AI debriefs via the Claude Code CLI.
-It is being built in small milestones — see **Status** below.
+<h1 align="center">LC Coach</h1>
+<p align="center">A local LeetCode coach that tells you what to practice next for big-tech interviews.</p>
+
+## Quick start
+```bash
+git clone https://github.com/Nicolas-Arsenault/LC-suggestor.git && cd LC-suggestor/lc-coach-kit && ./run.sh
+```
+Then open **http://127.0.0.1:8000**. Needs Python 3.12+.
+
+The first run sets up a virtualenv, installs dependencies, creates an empty practice log and downloads public
+LeetCode problem ratings ([zerotrac](https://github.com/zerotrac/leetcode_problem_rating)) once.
+Everything stays on your machine.
+
+| Today | Batch | Progress |
+|---|---|---|
+| ![Today](lc-coach-kit/docs/screenshots/today.png) | ![Batch](lc-coach-kit/docs/screenshots/batch.png) | ![Progress](lc-coach-kit/docs/screenshots/progress.png) |
+
+<sub>Screenshots use made-up demo data.</sub>
+
+**What it does:**
+- picks daily batches of problems
+- rates each pattern and keeps you on the one that matters most for interviews
+- schedules spaced re-solves of your misses
+- runs AI debriefs (optional, via the Claude Code CLI)
 
 ## Privacy: what is (not) in this repo
 The repo is public. Personal data and the original coaching-kit prompts are **git-ignored**
@@ -12,9 +33,9 @@ and live only on your machine (see `.gitignore`):
 - `lc-coach-kit/data/*.md`, `SPEC.md`, `build_prompt.md`, the kit `README.md`
 - `lc-coach-kit/data/backups/`
 
-To start fresh, copy the template: `cp lc-coach-kit/data/lc-log.example.json lc-coach-kit/data/lc-log.json`.
+`./run.sh` creates missing data files on first run (`app/bootstrap.py`) and never overwrites existing ones.
 
-## Run
+## More run options
 ```bash
 cd lc-coach-kit
 ./run.sh            # creates .venv on first run, installs deps, serves http://127.0.0.1:8000
@@ -62,6 +83,7 @@ All 10 milestones are built:
 9. topic tags
 10. readiness + markdown mirror
 11. pattern ratings (replace "graduated": continuous, interview-weighted focus)
+12. one-command setup + logo
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.
