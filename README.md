@@ -14,6 +14,15 @@ and live only on your machine (see `.gitignore`):
 
 To start fresh, copy the template: `cp lc-coach-kit/data/lc-log.example.json lc-coach-kit/data/lc-log.json`.
 
+## Run
+```bash
+cd lc-coach-kit
+./run.sh            # creates .venv on first run, installs deps, serves http://127.0.0.1:8000
+./run.sh 9000       # another port
+LC_DATA_DIR=/path/to/copy ./run.sh   # run against a copy of the data instead of ./data
+```
+Open the URL: **Today** → *Start today's batch* → solve → **Log** → **Progress**.
+
 ## Setup & tests
 ```bash
 cd lc-coach-kit
@@ -42,6 +51,7 @@ There is no CD step: this is a local app with no deploy target.
 | 3. Decisions (`app/decisions.py`, `app/state.py`) | done |
 | 4. Re-solve queue (`app/queue.py`) | done |
 | 5. Batch generation (`app/batch.py`) | done |
-| 6. API+UI · 7. CLI · 8. Debrief · 9. Tags · 10. Readiness | pending |
+| 6. API + web UI (`app/main.py`, `app/service.py`, `static/`) | done |
+| 7. CLI · 8. Debrief · 9. Tags · 10. Readiness | pending |
 
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).
