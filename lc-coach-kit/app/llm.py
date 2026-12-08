@@ -235,6 +235,47 @@ Candidates (slug | title | rating):
     return [str(s) for s in cli.run_json(prompt, PICK_SCHEMA).get("slugs", [])]
 
 
+# ---------------------------------------------------------------- rating estimates (estimate.py)
+
+ESTIMATE_SCHEMA = {
+    "type": "object",
+    "properties": {"ratings": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"slug": {"type": "string"}, "rating": {"type": "number"}},
+        "required": ["slug", "rating"]}}},
+    "required": ["ratings"],
+}
+
+
+def estimate_ratings(cli: ClaudeCLI, items: list[dict], anchors: list[dict]) -> dict[str, float]:
+    """Ask the CLI for zerotrac-scale ratings of `items` ({slug, title, difficulty, data}), given
+    calibration `anchors` ({title, rating}). Returns {slug: rating}; only slugs that were asked
+    are kept, and the caller clamps the values (estimate.clamp_cli). Raises LLMError on failure."""
+    anchor_lines = "\n".join(f"{a['title']} = {a['rating']}" for a in anchors)
+    lines = "\n".join(f"{i['slug']} | {i['title']} | {i['difficulty']} | data model ≈ {i['data']}"
+                      for i in items)
+    prompt = f"""Estimate the zerotrac rating of each LeetCode problem below. zerotrac rates problems on
+the contest Elo scale (a ~1500 problem is solved by a ~1500-rated contestant half the time).
+
+Calibration, real zerotrac ratings:
+{anchor_lines}
+
+Each line also gives a rough data-model estimate from difficulty + acceptance rate. It has a typical
+error of ±175 and is least reliable for old classics (problem numbers below ~750). Judge each problem
+by the insight and implementation it needs in a timed setting, not by how famous it is.
+
+Problems (slug | title | difficulty | data estimate):
+{lines}
+
+Return one rating per slug, slugs exactly as written."""
+    asked = {i["slug"] for i in items}
+    out: dict[str, float] = {}
+    for r in cli.run_json(prompt, ESTIMATE_SCHEMA).get("ratings", []):
+        if isinstance(r, dict) and r.get("slug") in asked and isinstance(r.get("rating"), (int, float)):
+            out[r["slug"]] = float(r["rating"])
+    return out
+
+
 # ---------------------------------------------------------------- debrief (M8)
 
 BUCKETS = ["reading", "execution", "complexity", "recognition", "knowledge"]

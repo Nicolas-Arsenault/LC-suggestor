@@ -13,7 +13,7 @@ The first run sets up a virtualenv, installs dependencies, creates an empty prac
 LeetCode problem ratings ([zerotrac](https://github.com/zerotrac/leetcode_problem_rating)) once.
 It also downloads big-tech company question frequencies
 ([liquidslr/leetcode-company-wise-problems](https://github.com/liquidslr/leetcode-company-wise-problems)) and
-refreshes them monthly. Everything stays on your machine.
+refreshes them monthly, together with LeetCode's public problem list. Everything stays on your machine.
 
 | Today | Batch | Progress |
 |---|---|---|
@@ -58,6 +58,12 @@ older than 30 days, and caches it in `data/company_freq.json`. Batches prefer pr
 focus choice uses how often each pattern is asked. If the download fails, the built-in frequencies are used.
 Refresh by hand: `.venv/bin/python -m app.heat data --force`.
 
+**Classic problems get estimated ratings:** zerotrac rates contest problems only, so classics like LRU Cache had no
+rating and were never served. The app estimates a rating for the ~600 unrated problems big tech asks. It starts from
+difficulty + acceptance rate, then the Claude CLI refines it in the background (turn that off with
+`LC_AUTO_ESTIMATES=0`). Estimated ratings show as `~1720`. They never go into your log, and attempts on them count at
+0.75 weight in pattern ratings. Premium-only problems are served (`BatchConfig.serve_premium`).
+
 Open the URL: **Today** → *Start today's batch* → solve → **Log** → **Progress**.
 
 ## Setup & tests
@@ -97,6 +103,7 @@ All milestones so far are built:
 13. batch stays until logged; automatic tags
 14. goal 1800–2000, interview-type only
 15. big-tech heat: recency-weighted company frequencies drive batches and focus
+16. LeetCode catalog + estimated ratings: classic interview problems can be served
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.

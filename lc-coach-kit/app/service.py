@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import dashboard_md, decisions, heat, library, llm, queue, readiness, stats, store, tags
+from . import catalog, dashboard_md, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
 from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, normalize_slug
 from .state import CoachState, load_state, make_slot_of, save_state
@@ -43,12 +43,15 @@ class Coach:
     def __init__(self, paths: DataPaths, clock: Clock = datetime.now,
                  focus_picker: batch_mod.FocusPicker | None = None,
                  cli: llm.ClaudeCLI | None = None, tag_fetcher: tags.TagFetcher | None = None,
-                 auto_tags: bool = False):
+                 auto_tags: bool = False, auto_estimates: bool = False):
         """cli=None disables every LLM feature (tests, or no CLI installed). When a cli is given
         and no explicit focus_picker, batches ask the CLI to pick focus problems.
         auto_tags=True fetches LeetCode topic tags in the background automatically (see
-        auto_fetch_tags); off by default so tests never touch the network."""
+        auto_fetch_tags); off by default so tests never touch the network.
+        auto_estimates=True refines estimated ratings with the CLI in the background
+        (auto_refine_estimates); off by default so tests never call the CLI."""
         self.auto_tags = auto_tags
+        self.auto_estimates = auto_estimates
         self.paths = paths
         self.clock = clock
         self.cli = cli
@@ -56,7 +59,10 @@ class Coach:
         self.tag_fetcher = tag_fetcher or tags.TagFetcher(paths.data_dir / "tags_cache.json")
         self.lock = threading.Lock()
         self._heat_cache: tuple[float | None, heat.Heat, dict[str, float]] | None = None
-        self.index = RatingsIndex.load(paths.ratings)
+        self._mtime_cache: dict[str, tuple[float | None, object]] = {}
+        self.base_index = RatingsIndex.load(paths.ratings)  # zerotrac only
+        self.refiner = estimate.EstimateRefiner(paths.estimates)
+        self.refresh_estimates()
         store.load_log(paths.log)  # fail fast on a broken log before anything else
         store.ensure_backup(paths.log, paths.backups, self.today())
         for extra in (paths.coach_log, self.md_path):
@@ -96,6 +102,55 @@ class Coach:
     def _freq(self) -> dict[str, float]:
         return self._heat()[1]
 
+    def _cached(self, path, loader):
+        """loader(path), re-run only when the file's mtime changes (files written in background)."""
+        mtime = path.stat().st_mtime if path.exists() else None
+        hit = self._mtime_cache.get(str(path))
+        if hit is None or hit[0] != mtime:
+            hit = (mtime, loader(path))
+            self._mtime_cache[str(path)] = hit
+        return hit[1]
+
+    def _catalog(self) -> dict[str, dict]:
+        return self._cached(self.paths.catalog, catalog.load)
+
+    @property
+    def index(self) -> RatingsIndex:
+        """zerotrac ratings + estimated ratings (flagged "estimated"), see estimate.py."""
+        return self._cached(self.paths.estimates,
+                            lambda p: estimate.merged_index(self.base_index, estimate.load(p)))
+
+    def refresh_estimates(self) -> bool:
+        """Recompute data estimates from the catalog + heat (keeps CLI refinements). Needs the
+        catalog; no-op (False) without it. Writes data/estimated_ratings.json only on change."""
+        cat = self._catalog()
+        if not cat:
+            return False
+        rated = {s: x["rating"] for s, x in self.base_index.by_slug.items()}
+        old = estimate.load(self.paths.estimates)
+        new = estimate.refresh(cat, rated, self._heat()[0], old)
+        if new != old:
+            store.save_json_atomic(self.paths.estimates, new)
+        return True
+
+    def _estimated_rating(self, entry: dict) -> float | None:
+        """Estimated rating of an entry's problem (None when zerotrac-rated or unknown)."""
+        item = self.index.by_slug.get(normalize_slug(entry["name"], entry["url"], self.index)[0])
+        return float(item["rating"]) if item and item.get("estimated") else None
+
+    def auto_refine_estimates(self) -> bool:
+        """Start the background CLI refinement of data-only estimates (auto mode + CLI available)."""
+        if not self.auto_estimates or not self.llm_available():
+            return False
+        titles = {s: x["title"] for s, x in self.base_index.by_slug.items()}
+        rated = {s: x["rating"] for s, x in self.base_index.by_slug.items()}
+        anchors = estimate.pick_anchors(rated, titles, self._heat()[0])
+        return self.refiner.start(lambda items, anc: llm.estimate_ratings(self.cli, items, anc), anchors)
+
+    def ratings_status(self) -> dict:
+        c = estimate.counts(estimate.load(self.paths.estimates))
+        return {"rated": len(self.base_index.by_slug), **c, "refining": self.refiner.status.to_dict()}
+
     def _state(self, log: dict) -> CoachState:
         if not self.paths.coach_log.exists():
             raise store.StoreError("lc-coach-log.json is required to seed band/focus")
@@ -107,7 +162,7 @@ class Coach:
 
     def _evaluate(self, log: dict, state: CoachState) -> decisions.Evaluation:
         return decisions.evaluate(state, log["entries"], self._baseline(log), self.today(),
-                                  freq=self._freq())
+                                  freq=self._freq(), estimated=self._estimated_rating)
 
     def _decide_and_save(self, log: dict) -> decisions.Evaluation:
         """Re-evaluate after a change, apply fired decisions, persist state, refresh the md mirror."""
@@ -237,6 +292,7 @@ class Coach:
                        "misses": i.misses, "url": i.url} for i in self._queue(log)],
             "readiness": [c.to_dict() for c in self._readiness(log, state, ev)],
             "heat": self.heat_status(),
+            "ratings": self.ratings_status(),
             "live_count": len(live),
             "history_count": len(history),
         }
@@ -296,7 +352,8 @@ class Coach:
                                            focus_picker=self.focus_picker,
                                            focus_rating=fs.rating if fs else None,
                                            unsettled={p for p, s in skills.items() if not s.passing},
-                                           heat=self._heat()[0], freq=self._freq())
+                                           heat=self._heat()[0], freq=self._freq(),
+                                           premium={s for s, q in self._catalog().items() if q.get("paid")})
             batch_mod.record_served(state, out)
             batch = {"date": self.today().isoformat(), "created_ts": self.now_ms(),
                      "items": [i.public() for i in out.items],
@@ -309,7 +366,9 @@ class Coach:
             return self._batch_view(log, batch)
 
     def _tags(self) -> dict:
-        return tags.load_cache(self.tag_fetcher.cache_path)
+        """Topic tags: the LeetCode catalog's, overridden by the per-problem tag cache."""
+        cat = {s: q["tags"] for s, q in self._catalog().items()}
+        return {**cat, **tags.load_cache(self.tag_fetcher.cache_path)}
 
     # ---------- topic tags (opt-in, external) ----------
     TAG_MARGIN = 100  # also cache problems ±100 around the band, so band moves are covered
@@ -321,7 +380,7 @@ class Coach:
         log = self._log()
         state = self._state(log)
         excluded = batch_mod.excluded_slugs(log["entries"], state, self._coach(), self.index)
-        excluded |= set(self._heat()[0].topics)
+        excluded |= set(self._heat()[0].topics) | set(self._catalog())
         lo, hi = state.band[0] - self.TAG_MARGIN, state.band[1] + self.TAG_MARGIN
         cands = [x for x in self.index.by_slug.values()
                  if lo <= x["rating"] <= hi and x["slug"] not in excluded]
@@ -378,8 +437,8 @@ class Coach:
         if not str(entry["name"]).strip():
             raise store.StoreError("name is required")
         slug, matched = normalize_slug(entry["name"], entry["url"], self.index)
-        if matched and entry["rating"] is None:
-            entry["rating"] = self.index.rating(slug)
+        if matched and entry["rating"] is None and not self.index.by_slug.get(slug, {}).get("estimated"):
+            entry["rating"] = self.index.rating(slug)  # the log stores real (zerotrac) ratings only
         if matched and not entry["url"]:
             entry["url"] = f"https://leetcode.com/problems/{slug}/"
         try:

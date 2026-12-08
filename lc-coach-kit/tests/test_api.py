@@ -107,7 +107,7 @@ def test_batch_has_no_labels_and_records_served(client, paths):
     b = client.post("/api/batch", params={"seed": 3}).json()
     assert b["items"][0]["resolve"] is True and b["items"][0]["title"] == "Happy Students"
     for item in b["items"]:
-        assert set(item) == {"slug", "title", "rating", "url", "resolve", "done"}
+        assert set(item) == {"slug", "title", "rating", "url", "resolve", "estimated", "done"}
     served = json.loads(paths.coach_log.read_text())["app_state"]["served"]
     assert {i["slug"] for i in b["items"]} == set(served)
     assert client.get("/api/batch").json() == b
