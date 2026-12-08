@@ -114,3 +114,29 @@ class QueueConfig:
 
 
 QUEUE = QueueConfig()
+
+
+@dataclass(frozen=True)
+class BatchConfig:
+    """batch_prompt.md STEP 1–4 shape.
+
+    size: problems per batch (6 = 4 focus + 2 tail, the ~70/30 split).
+    focus_share: fraction of new problems drilling the focus pattern.
+    edge_width: new problems are biased into [band_high - edge_width, band_high]
+        (the "1680–1750 edge" of a 1600–1750 band).
+    edge_bias: probability a non-probe slot draws from the edge window (else full band).
+    probe_width / probes: `probes` slots drawn from the very top [high - probe_width, high]
+        to probe readiness ("include 1–2 at the top of the band").
+    max_resolves: due re-solves surfaced per batch (SPEC routine: 1–2/day), most overdue first.
+    """
+
+    size: int = 6
+    focus_share: float = 0.7
+    edge_width: int = 70
+    edge_bias: float = 0.7
+    probe_width: int = 25
+    probes: int = 1
+    max_resolves: int = 2
+
+
+BATCH = BatchConfig()

@@ -12,6 +12,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/state.py` | Coach state that can't be derived from the log (band, focus, statuses, roadmap, histories, served slots), stored in `lc-coach-log.json` → `app_state`. |
 | `app/decisions.py` | decision_rules.md A–D + the combined focus rule; pure `evaluate` and `apply`. |
 | `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted. |
+| `app/batch.py` | Batch generation: band → interview-class filter → 70% focus / 30% tail → due re-solves → no repeats, no labels. |
 | `app/stats.py` | History/live split at the baseline; pure local stats: cold/cold-clean, decision window, trailing rate, per-pattern weighted fail-rate, buckets, per-topic rates. |
 
 ## `store.py`
@@ -131,6 +132,29 @@ then replays each problem's attempts oldest first:
   Spacing is set in `config.QueueConfig.intervals_days`.
 - **Real data (2026-12-07):** 36 queued, 29 due. The backlog is expected because most of the history is unconverted
   misses. Batches (milestone 5) surface only a few due items per day, most overdue first.
+
+## `batch.py`
+`generate_batch(state, entries, index, due, rng, tags, coach, focus_picker)` is pure and deterministic per rng.
+It returns `Batch.items` (public: title, rating, url, resolve flag only — **never a topic**) plus `served`
+(slug → focus/tail/resolve, kept server-side).
+- **Shape** (`config.BatchConfig`): 6 new problems = 4 focus + 2 tail, plus up to 2 due re-solves
+  (most overdue first) listed on top. New problems are shuffled, so their position doesn't reveal the slot.
+- **Band:** new problems come strictly from `[low, high]`. Focus slots shift by `focus_rating_offset` (the stuck guard).
+  Each pick comes from the edge `[high−70, high]` with probability 0.7, and 1 probe slot comes from `[high−25, high]`.
+- **No repeats:** everything attempted (any name variant), everything previously served, plus the coach log's
+  `problems` and `still_open_proposed`.
+- **Interview-class filter:** default KEEP. DROP when cached LeetCode tags include an exotic topic (game theory,
+  brainteaser, probability, number theory, combinatorics, geometry, …) or the title says Nim/Probability.
+  The KEEP-OVERRIDE classics always stay.
+  - **Limitation:** contest-specific one-offs can't be detected offline. Focus picks made by the CLI (M7) get the rubric.
+- **Focus pattern knowledge:** zerotrac has no tags, so focus slots use, in order:
+  1. cached tags (M9)
+  2. the `focus_picker` (Claude CLI, M7), which chooses from ≤ 40 untagged candidates
+  3. an edge-biased in-band fallback
+  `focus_tagged` and `notes` report honestly how many focus picks are real.
+- **Tail:** full spectrum. Weighted by asked-topic frequency when tags are known; neutral weight when unknown.
+- **`record_served`:** merges slots without overwriting. A problem served in the tail keeps "tail" even when it
+  comes back as a re-solve, so the original cold attempt keeps its unlabeled credit.
 
 ## Testing
 `pytest` from `lc-coach-kit/`. Synthetic fixtures (`tests/conftest.py`); real-data sanity tests copy
