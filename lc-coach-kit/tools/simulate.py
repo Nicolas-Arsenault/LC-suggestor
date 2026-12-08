@@ -80,7 +80,8 @@ class Learner:
     def attempt(self, sub: str, r_true: float, day: date) -> str:
         th = self.theta[sub]
         u = self.rng.random()
-        out = "clean" if u < elo(th, r_true) else ("messy" if u < elo(th + 150, r_true) else "miss")
+        self.p_clean = elo(th, r_true)   # felt: "struggled" when a solve was a long shot (< 0.35)
+        out = "clean" if u < self.p_clean else ("messy" if u < elo(th + 150, r_true) else "miss")
         gain = {"clean": 14, "messy": 10, "miss": 7}[out] * math.exp(-(((r_true - th - 50) / 150) ** 2))
         self.theta[sub] += gain
         pat = sub.split("/")[0]
@@ -106,11 +107,12 @@ def ms(day: date, i: int = 0) -> int:
     return int(datetime(day.year, day.month, day.day, 12).timestamp() * 1000) + i
 
 
-def entry(slug: str, out: str, rating, day: date, i: int) -> dict:
+def entry(slug: str, out: str, rating, day: date, i: int, felt: str = "") -> dict:
     return {"id": f"e{i}", "ts": ms(day, i), "date": day.isoformat(), "name": slug,
             "url": f"https://leetcode.com/problems/{slug}/", "rating": rating, "kind": "core", "topics": [],
             "time": 15 if out == "clean" else 35, "cap": 30, "wrong": 0 if out == "clean" else 1,
-            "solved": out != "miss", "hint": False, "reason": "" if out != "miss" else "pattern", "note": ""}
+            "solved": out != "miss", "hint": False, "reason": "" if out != "miss" else "pattern", "note": "",
+            "felt": felt}
 
 
 def run(strategy: str, days: int, seed: int) -> list[float]:
@@ -152,7 +154,8 @@ def run(strategy: str, days: int, seed: int) -> list[float]:
                                  unsettled={p for p, s in ev.skills.items() if not s.passing},
                                  focus_subs=coverage.focus_targets(cov, state.focus),
                                  maintenance=coverage.maintenance_patterns(cov, passing, day),
-                                 focus_fallback=Coach._fallback_patterns(state, ev))
+                                 focus_fallback=Coach._fallback_patterns(state, ev),
+                                 weakness=coverage.weakness_target(entries, pairs_fn, rating_fn, day))
             B.record_served(state, b)
             picks = [i.slug for i in b.items]
         else:
@@ -184,7 +187,8 @@ def run(strategy: str, days: int, seed: int) -> list[float]:
         for s in picks:
             out = learner.attempt(classes[s][0][1], truth[s], day)
             x = index.by_slug[s]
-            entries.append(entry(s, out, None if x.get("estimated") else round(x["rating"]), day, len(entries)))
+            felt = "struggled" if out != "miss" and learner.p_clean < 0.35 else ""
+            entries.append(entry(s, out, None if x.get("estimated") else round(x["rating"]), day, len(entries), felt))
             done.add(s)
         curve.append(true_readiness(learner, hot, truth))
     return curve

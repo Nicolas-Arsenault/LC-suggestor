@@ -27,6 +27,10 @@ ENTRY_KEYS = frozenset(
     {"id", "ts", "date", "name", "url", "rating", "kind", "topics",
      "time", "cap", "wrong", "solved", "hint", "reason", "note"}
 )
+# Optional keys (added after the seed log; absent on older entries, readers use .get):
+# felt = how the problem felt (user decision 2026-12-08): "" (not given) | easy | ok | hard | struggled.
+OPTIONAL_ENTRY_KEYS = frozenset({"felt"})
+VALID_FELT = frozenset({"", "easy", "ok", "hard", "struggled"})
 VALID_KINDS = frozenset({"core", "stretch", "redo", "drill"})
 VALID_REASONS = frozenset({"", "bugs", "pattern", "state", "slow"})
 
@@ -82,14 +86,14 @@ def save_json_atomic(path: Path, data: Any) -> None:
 def validate_entry(entry: dict) -> None:
     """Check one log entry against the lc-log.json schema. Raises StoreError on violation.
 
-    Checks: exact key set, non-empty string id, kind/reason enums, list topics,
+    Checks: exact key set (plus OPTIONAL_ENTRY_KEYS), non-empty string id, felt enum, kind/reason enums, list topics,
     int>=0 wrong, bool solved/hint. Ratings/time may be null (classics have no rating).
     """
     if not isinstance(entry, dict):
         raise StoreError(f"entry is not an object: {entry!r}")
     keys = set(entry)
-    if keys != ENTRY_KEYS:
-        missing, extra = ENTRY_KEYS - keys, keys - ENTRY_KEYS
+    if not ENTRY_KEYS <= keys or keys - ENTRY_KEYS - OPTIONAL_ENTRY_KEYS:
+        missing, extra = ENTRY_KEYS - keys, keys - ENTRY_KEYS - OPTIONAL_ENTRY_KEYS
         raise StoreError(f"entry {entry.get('id')!r}: missing={sorted(missing)} extra={sorted(extra)}")
     eid = entry["id"]
     if not isinstance(eid, str) or not eid:
@@ -98,6 +102,8 @@ def validate_entry(entry: dict) -> None:
         raise StoreError(f"entry {eid}: kind {entry['kind']!r} not in {sorted(VALID_KINDS)}")
     if entry["reason"] not in VALID_REASONS:
         raise StoreError(f"entry {eid}: reason {entry['reason']!r} not in {sorted(VALID_REASONS)}")
+    if entry.get("felt", "") not in VALID_FELT:
+        raise StoreError(f"entry {eid}: felt {entry['felt']!r} not in {sorted(VALID_FELT)}")
     if not isinstance(entry["topics"], list):
         raise StoreError(f"entry {eid}: topics must be a list")
     # bool is a subclass of int in Python, so exclude it explicitly.

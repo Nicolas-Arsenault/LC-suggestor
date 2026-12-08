@@ -151,8 +151,9 @@ PARSE_SCHEMA = {
         "reason": {"type": "string", "enum": ["", "bugs", "pattern", "state", "slow"]},
         "topics": {"type": "array", "items": {"type": "string"}},
         "note": {"type": "string"},
+        "felt": {"type": "string", "enum": ["", "easy", "ok", "hard", "struggled"]},
     },
-    "required": ["name", "kind", "solved", "wrong", "time", "hint", "reason", "topics", "note"],
+    "required": ["name", "kind", "solved", "wrong", "time", "hint", "reason", "topics", "note", "felt"],
 }
 
 TOPIC_VOCAB = ["Arrays & hashing", "Two pointers", "Sliding window", "Prefix sum", "Difference array",
@@ -176,6 +177,8 @@ Field rules:
   or wrong model/invariant/structure; "slow" = too slow / TLE / MLE / complexity.
 - topics: 1-3 from this vocabulary: {", ".join(TOPIC_VOCAB)}.
 - note: one or two sentences in the user's voice capturing the lesson (the signal -> technique trigger).
+- felt: how it felt to them: "easy" | "ok" | "hard" | "struggled" (e.g. "it was rough", "barely got
+  it" -> struggled; "tough but fine" -> hard); "" if they don't say.
 
 Report:
 \"\"\"{text.strip()[:3000]}\"\"\""""
@@ -201,6 +204,7 @@ def parse_free_text(cli: ClaudeCLI, text: str, prefill: dict | None = None) -> d
         "reason": raw.get("reason") if raw.get("reason") in ("", "bugs", "pattern", "state", "slow") else "",
         "topics": [str(t) for t in (raw.get("topics") or [])][:3],
         "note": str(raw.get("note") or ""),
+        "felt": raw.get("felt") if raw.get("felt") in ("", "easy", "ok", "hard", "struggled") else "",
     }
     for key in ("rating", "url"):
         if prefill.get(key) not in (None, ""):

@@ -118,6 +118,10 @@ class SkillConfig:
     # over_time_score instead of 1. Target = target_minutes_low below time_split_rating, else
     # target_minutes_high (interviews give ~20 min per medium, ~30 for a hard one). No time → 1.
     over_time_score: float = 0.75
+    # How the problem felt (user decision 2026-12-08, entry field `felt`): multiplies the score, so a
+    # shaky solve moves the rating (and the band solve rate) less. "" = not given.
+    felt_factor: tuple[tuple[str, float], ...] = (("", 1.0), ("easy", 1.0), ("ok", 1.0),
+                                                   ("hard", 0.9), ("struggled", 0.8))
     target_minutes_low: int = 20
     target_minutes_high: int = 30
     time_split_rating: int = 1800
@@ -138,10 +142,15 @@ SKILL = SkillConfig()
 class DecisionConfig:
     """Band decisions (decision_rules.md, as amended 2026-12-07).
 
-    RAISE (+band_step): >= raise_pass_share of the core patterns (patterns.core_patterns(band))
-       are passing for the current band, NO core pattern is more than raise_max_gap below the bar,
-       and there are >= band_min_samples live cold entries since the last band change
-       (user decision 2026-12-08, was "all core patterns passing").
+    RAISE (+band_step), user decision 2026-12-08 ("my recent band solve rate >= 50% throughout the
+       patterns, weighted"; replaced "85% of core patterns passing, none > 100 below"):
+       decisions.band_solve_rate over live cold attempts since the band change, in the last
+       raise_window_days, rated >= band low, newest raise_window_n:
+       - rate = interview-weighted mean of per-pattern mean outcome scores >= raise_rate
+       - breadth: core patterns with >= raise_min_per_pattern attempts hold >= raise_breadth of
+         the total interview weight (you can't raise by grinding one pattern)
+       - >= raise_min_samples attempts in the window
+       Pattern passing / coverage still drive the focus, not the raise.
     LOWER (−band_step): with >= band_min_samples live cold entries since the last band change,
        the MEDIAN core-pattern rating is more than lower_margin below the band's low end
        (user decision 2026-12-08, replacing rule C "trailing-12 cold-clean < 35%": the coach serves
@@ -158,8 +167,12 @@ class DecisionConfig:
     focus_block_attempts: int = 10
     focus_block_days: int = 7
     band_step: int = 100
-    raise_pass_share: float = 0.85   # share of core patterns that must be passing
-    raise_max_gap: int = 100         # and no core pattern more than this below the bar
+    raise_rate: float = 0.5
+    raise_breadth: float = 0.6
+    raise_min_per_pattern: int = 2
+    raise_min_samples: int = 15
+    raise_window_days: int = 30
+    raise_window_n: int = 60
 
 
 DECISIONS = DecisionConfig()
@@ -321,6 +334,13 @@ class CoverageConfig:
     key_share: float = 0.8
     window_days: int = 45
     maintenance_days: int = 21
+    # Weakness slot (user decision 2026-12-08): a recent non-clean or "struggled" attempt whose
+    # subpattern you haven't solved clean since gets one batch slot from that subpattern.
+    # weak_days: how far back to look. weak_recognition: rating window (below the failed problem)
+    # for "pattern" misses / struggled; weak_execution: ± window for bugs/state/slow/messy.
+    weak_days: int = 14
+    weak_recognition: tuple[int, int] = (-100, -50)
+    weak_execution: tuple[int, int] = (-50, 50)
 
 
 COVERAGE = CoverageConfig()

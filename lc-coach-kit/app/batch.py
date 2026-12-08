@@ -20,13 +20,16 @@ from __future__ import annotations
 import random
 import re
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from .config import BATCH, HEAT, SKILL, BatchConfig, HeatConfig, SkillConfig
 from .heat import EMPTY as NO_HEAT, Heat
 from .patterns import PATTERN_FREQUENCY, RatingsIndex, normalize_slug
 from .queue import QueueItem
 from .state import CoachState
+
+if TYPE_CHECKING:
+    from .coverage import Weakness
 
 # LeetCode topic-tag slug → our pattern key (for cached GraphQL tags).
 TAG_TO_PATTERN = {
@@ -146,7 +149,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                    heat: Heat | None = None, freq: dict[str, float] | None = None,
                    premium: set[str] | None = None, classes: Classes | None = None,
                    focus_subs: list[str] | None = None, maintenance: list[str] | None = None,
-                   focus_fallback: list[str] | None = None,
+                   focus_fallback: list[str] | None = None, weakness: "Weakness | None" = None,
                    cfg: BatchConfig = BATCH, kcfg: SkillConfig = SKILL, hcfg: HeatConfig = HEAT) -> Batch:
     """Compose one batch. Raises nothing for thin data: it returns fewer items plus a note.
 
@@ -162,7 +165,9 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     Subpatterns (coverage.py): focus slot i aims at focus_subs[i] (uncovered key subpatterns first),
     falling back to any focus-pattern problem. Slots the focus pattern can't fill go to the
     `focus_fallback` patterns (next-best by gain) in the band, and only then to random problems. `maintenance` (passing patterns untouched for a while):
-    the first one gets one tail slot (a problem of that pattern in the band).
+    the first one gets one tail slot (a problem of that pattern in the band). `weakness`
+    (coverage.weakness_target: a recent miss/struggle) gets one tail slot from the same subpattern in
+    its own rating window; nothing fits → the slot stays a normal tail slot.
 
     Big-tech heat (heat.py, optional): every focus and tail draw is weighted × heat.boost(slug), so
     at the same rating a problem big tech asked often and recently is preferred. The dataset's
@@ -265,6 +270,15 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
         return w * 2 if pats & unsettled else w
 
     tail_k = n_tail + remaining
+    # weakness slot: attack the most recent unresolved weak spot (same subpattern, new problem)
+    if weakness and tail_k:
+        cands = [c for c in pool if weakness.lo <= c["rating"] <= weakness.hi
+                 and any(s == weakness.sub for _, s in (classes or {}).get(c["slug"], []))]
+        if draw(cands, 1, "tail", hot):
+            tail_k -= 1
+            notes.append("includes one problem aimed at a recent weak spot" +
+                         (" — keep every solve within the interview time (20 min, 30 from 1800)"
+                          if weakness.kind == "speed" else ""))
     # maintenance slot: a passing pattern you haven't touched lately (keeps coverage from expiring)
     if maintenance and tail_k:
         p0 = maintenance[0]

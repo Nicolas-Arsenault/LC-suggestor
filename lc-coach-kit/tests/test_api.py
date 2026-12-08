@@ -47,7 +47,7 @@ def test_today_with_only_history_holds_and_rates_focus(client):
     from app.patterns import core_patterns
     t = client.get("/api/today").json()
     assert t["band"] == [1600, 1750]
-    assert t["band_message"].startswith(f"Holding 1600–1750 · 0/{len(core_patterns([1600, 1750]))} patterns passing")
+    assert t["band_message"].startswith("Holding 1600–1750 · ") and "band solve rate" in t["band_message"]
     assert t["focus"] in core_patterns([1600, 1750]) and t["focus_bar"] == 1750
     assert isinstance(t["focus_rating"], int) and t["focus_why"]
     assert t["due_count"] == 1          # the old Happy Students miss is due
@@ -65,7 +65,7 @@ def test_add_entry_fills_defaults_and_schedules_resolve(client, paths):
     assert body["scheduled"] == "2026-12-23"
     saved = store.load_log(paths.log)
     assert saved["entries"][-1] == e                  # exact schema, persisted
-    assert set(e) == store.ENTRY_KEYS
+    assert set(e) == store.ENTRY_KEYS | {"felt"} and e["felt"] == ""
 
 
 def test_clean_entry_not_scheduled(client):
@@ -226,3 +226,11 @@ def test_legacy_last_batch_is_migrated(paths):
     assert c.post("/api/batch").status_code == 409
     c.post("/api/entries", json={"name": "Problem 150", "solved": True})
     assert c.get("/api/batch").json()["complete"]
+
+
+def test_felt_round_trips_and_is_validated(client):
+    r = client.post("/api/entries", json={"name": "Problem 151", "solved": True, "felt": "struggled",
+                                          "topics": ["Greedy"]})
+    assert r.status_code == 201 and r.json()["entry"]["felt"] == "struggled"
+    bad = client.post("/api/entries", json={"name": "Problem 152", "solved": True, "felt": "meh"})
+    assert bad.status_code == 422                       # StoreError → 422, like other invalid fields

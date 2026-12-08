@@ -28,7 +28,7 @@ from .state import CoachState, load_state, make_slot_of, save_state
 Clock = Callable[[], datetime]
 _ID_ALPHABET = string.ascii_lowercase + string.digits
 EDITABLE_FIELDS = ("date", "name", "url", "rating", "kind", "topics", "time", "cap",
-                   "wrong", "solved", "hint", "reason", "note")
+                   "wrong", "solved", "hint", "reason", "note", "felt")
 
 
 class BatchInProgress(Exception):
@@ -511,6 +511,8 @@ class Coach:
                                            classes=self._classes(),
                                            focus_subs=coverage.focus_targets(cov, state.focus),
                                            focus_fallback=self._fallback_patterns(state, ev),
+                                           weakness=coverage.weakness_target(
+                                               log["entries"], self.attempt_pairs, self._rating_of, self.today()),
                                            maintenance=coverage.maintenance_patterns(
                                                cov, [p for p in core_patterns(state.band)
                                                      if skills.get(p) and skills[p].passing], self.today()))
@@ -589,7 +591,7 @@ class Coach:
         entry = dict(base) if base else {
             "id": new_id(), "ts": self.now_ms(), "date": self.today().isoformat(), "name": "",
             "url": "", "rating": None, "kind": "core", "topics": [], "time": None, "cap": 30,
-            "wrong": 0, "solved": False, "hint": False, "reason": "", "note": ""}
+            "wrong": 0, "solved": False, "hint": False, "reason": "", "note": "", "felt": ""}
         unknown = set(fields) - set(EDITABLE_FIELDS)
         if unknown:
             raise store.StoreError(f"unknown fields {sorted(unknown)}")

@@ -11,7 +11,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/patterns.py` | Ratings index, `normalize_slug`, topic → pattern mapping. |
 | `app/state.py` | Coach state that can't be derived from the log (band, focus, histories, served slots), stored in `lc-coach-log.json` → `app_state`. |
 | `app/skill.py` | Per-pattern skill ratings for the current band + the interview-weighted, sticky focus choice. |
-| `app/decisions.py` | Band raise (all core patterns passing) / lower (rule C) / hold + focus hold/switch; pure `evaluate` and `apply`. |
+| `app/decisions.py` | Band raise (band solve rate ≥ 50% across patterns) / lower (median pattern rating) / hold + focus hold/switch; pure `evaluate` and `apply`. |
 | `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted. |
 | `app/batch.py` | Batch generation: band → interview-class filter → 70% focus / 30% tail → due re-solves → no repeats, no labels. |
 | `app/service.py` | `Coach`: the only read-modify-write path (lock → load → validate → save → re-decide → save state). |
@@ -158,11 +158,23 @@ pattern its topics map to (`Mock` is not a pattern).
 ## `decisions.py`
 `evaluate(state, entries, baseline_ts, today)` is pure and returns every number used plus a one-line message.
 `apply` returns a new state and records *why* in `band_history` / `focus_history`. Thresholds: `DecisionConfig`.
-- **Raise (+100):** ≥ 85% of the core patterns are passing, **none** is more than 100 below the bar, **and** ≥ 10 live
-  cold attempts since the last band change (user decision 2026-12-08; it was "all passing"). One rare pattern can't block
-  the climb, but no weak spot can hide either: an untested pattern sits 150 below the bar, so it has to be tried.
-  - The second condition stops the same old data from raising the band twice in a row: each band is earned
-    with fresh attempts. After a raise the bar moves up, so most patterns fall below it again: the loop is continuous.
+- **Raise (+100)** (user decision 2026-12-08: "my recent band solve rate ≥ 50% throughout the patterns, weighted").
+  It replaced "≥ 85% of core patterns passing, none more than 100 below" (**breaking change**: the raise no longer
+  needs every pattern to pass). `band_solve_rate` looks at:
+  - **Attempts:** live cold attempts since the band change, in the last 30 days, on problems rated ≥ the band's
+    low end (zerotrac or estimated; unrated ones are skipped). At most the newest 60.
+  - **Rate:** each attempt scores `skill.outcome_score`: clean on time 1, over time 0.75, messy 0.5, miss 0,
+    × how it felt (hard 0.9, struggled 0.8). Per-pattern means are averaged, weighted by interview frequency.
+    It must be **≥ 50%**.
+  - **Breadth:** core patterns with ≥ 2 such attempts must hold ≥ 60% of the interview weight. You can't raise by
+    grinding a single pattern.
+  - **Samples:** ≥ 15 such attempts. Only attempts since the change count, so the same data can't raise twice.
+  - **No landing in the lower zone:** the median core-pattern rating must be ≥ the new band's low end − 50. Without
+    this guard, the simulation showed the band going 1600 → 1700 → 1600 within two days.
+  - Pattern passing and coverage still pick the **focus**, so weak patterns keep getting attacked. They just no
+    longer block the bar.
+  - The band message shows every number, e.g. "Holding 1600–1750 · 42% band solve rate over 11 patterns
+    (need 50%), breadth 55% (need 60%), 60/15 attempts".
 - **Lower (−100):** ≥ 10 live cold entries since the last band change, and the **median core-pattern rating is more
   than 50 below the band's low end**.
   - This replaced rule C (trailing-12 cold-clean < 35%) on 2026-12-08, by user decision after the simulation.
@@ -415,6 +427,10 @@ them. LeetCode tags can't see intervals, ad-hoc observations or any subpattern e
 - **On time:** ≤ 20 min below 1800, ≤ 30 min from 1800 (`SkillConfig.target_minutes_*`). The problem's rating is
   the logged one, else the estimate. An entry with no time counts as on time.
 - **Breaking change:** clean but slow solves now raise a pattern's rating less.
+- **How it felt** (entry field `felt`, user decision 2026-12-08): easy / ok / hard / struggled. The score is ×0.9
+  for hard and ×0.8 for struggled (`SkillConfig.felt_factor`); empty or absent counts ×1. A struggled clean solve
+  scores 0.8, and a struggled messy one 0.4. Shaky solves therefore move the rating, and the band solve rate,
+  less. The log form has a 4-button row, and the free-text parser fills it in ("barely got it" → struggled).
 
 ## Subpattern coverage (`coverage.py`)
 **Why (user, 2026-12-08):** a pattern could pass without its harder variants, e.g. Heap without two heaps.
@@ -422,8 +438,18 @@ them. LeetCode tags can't see intervals, ad-hoc observations or any subpattern e
   The heat comes from classified problems with heat > 0; a problem with 2 subpatterns splits its heat.
   A pattern with no classified hot problems has no key subpatterns, so coverage can't block it before the
   classifier has run.
-- **Covered:** a cold (core/stretch), clean, on-time solve of a problem in that subpattern within the last 45 days.
-  Re-solves don't cover, because they repeat a known problem.
+- **Covered:** a cold (core/stretch), clean, on-time solve of a problem in that subpattern within the last 45 days,
+  not marked "struggled". Re-solves don't cover, because they repeat a known problem.
+- **Weakness slot** (`weakness_target`, user decision 2026-12-08): one tail slot goes to your newest weak spot.
+  - **Weak spot:** a cold attempt in the last 14 days that wasn't clean, or felt "struggled", and whose subpattern
+    you haven't solved clean since.
+  - **What's served:** a *new* problem of the same subpattern. Re-solving the same problem stays with the re-solve
+    queue.
+    - Didn't recognise it (`pattern`, a miss with no reason, or struggled): 50–100 below the failed problem
+      (recognition reps).
+    - `bugs` / `state` / `slow` / wrong submissions / hint: ±50 around it (execution reps). For `slow`, the batch
+      note says to keep every solve within interview time.
+  - No labels are shown. If nothing fits, it's a normal tail slot. Config: `CoverageConfig.weak_*`.
 - **Passing:** rating ≥ bar, ≥ 5 attempts, **and** no key subpattern missing (`PatternSkill.missing`).
   - A pattern blocked only by coverage keeps a focus priority of ≥ 25 points per missing key subpattern ×
     interview weight.
@@ -469,18 +495,24 @@ This turns that goal into one number, and focus picks the pattern that raises it
   - 30% of the learning transfers within the pattern.
   - A subpattern untouched for 14 days decays by 0.5 per day.
 - **Metric:** TRUE readiness = heat-weighted E(θ, R_true) over hot problems rated 1600–2000.
-- **Results (120 days, 5 seeds, 2026-12-08):**
+- **Results (120 days, 5 seeds, 2026-12-08, re-run with 1,650 problems classified):**
   | Strategy | Start | Day 30 | Day 60 | Day 90 | Day 120 |
   |---|---|---|---|---|---|
-  | coach, before the fixes above | 20.8% | 23.3% | 24.8% | 25.9% | 26.5% |
-  | **coach, after** | 20.1% | 22.8% | 25.8% | 27.7% | **28.3%** |
-  | random hot problems (by heat) | 20.1% | 21.8% | 23.4% | 24.9% | 26.5% |
-  | random hot at your TRUE level (oracle) | 20.1% | 23.3% | 26.6% | 26.7% | 25.5% |
-  | fixed topic list (25 per pattern) | 20.1% | 21.8% | 22.5% | 23.4% | 25.9% |
-  - Before the fixes, the coach *lost* to random hot problems.
-  - After them, it ends best: +8.2 points vs +6.4 for random hot problems.
-  - The oracle starts faster because it knows your true level from day 1. It then stalls, because it ignores
-    coverage and lets patterns decay.
+  | coach before felt/raise/weakness (main) | 20.9% | 23.6% | 25.7% | 26.4% | 25.9% |
+  | **coach now** | 20.9% | 24.2% | 26.4% | 26.7% | 25.6% |
+  | random hot problems (by heat) | 20.9% | 22.7% | 24.0% | 25.2% | 26.6% |
+  | random hot at your TRUE level (oracle) | 20.9% | 24.2% | 27.3% | 27.0% | 25.7% |
+  | fixed topic list (25 per pattern) | 20.9% | 22.7% | 22.6% | 22.6% | 25.5% |
+  - **Correction:** an earlier run (750 problems classified) had the coach ending best at 28.3%. With fuller
+    classification it doesn't. It leads until about day 90, then random hot problems catch up.
+  - **Ablations:** without felt, 25.5% at day 120; without the weakness slot, 26.1%. The new raise rule alone
+    changes little.
+  - **Rating accuracy:** at day 120 the coach's pattern ratings are within a median +7 of the learner's true skill
+    (most patterns ±50), so estimation isn't the issue.
+  - **What is:** late in the run, problems sit a median 61 *below* the true level of the subpatterns being
+    practised.
+    - Part of that is the weakness slot's deliberately easier recognition reps.
+    - The rest isn't diagnosed. Suspects are thinned-out edge pools and focus on low subpatterns.
 - **Limits:**
   - The learner model is made up. Only the ordering of the strategies is meaningful, not the absolute numbers.
   - The coach serves problems ~+106 above the true level at the start. Its pattern ratings start at the band

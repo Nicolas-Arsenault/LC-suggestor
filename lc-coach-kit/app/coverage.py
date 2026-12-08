@@ -10,6 +10,11 @@ k-way merge. Pure functions; the service feeds them the classification (classify
 - Covered = a cold-clean, ON-TIME (skill.on_time) solve of a problem in that subpattern within the
   last window_days. Re-solves/drills don't cover (they repeat a known problem).
 - Maintenance: a passing pattern you haven't touched in maintenance_days gets one tail slot.
+- Weakness (weakness_target): the newest non-clean or "struggled" cold attempt in the last
+  weak_days whose subpattern hasn't been solved clean (and not struggled) since → one batch slot
+  of the same subpattern, rated by the failure: didn't recognise it ("pattern", a miss without a
+  reason, or struggled) → 50–100 below that problem (recognition reps); bugs / state / slow /
+  wrong submissions / hint → ±50 around it (execution reps).
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ from typing import Callable
 from .config import COVERAGE, SKILL, CoverageConfig, SkillConfig
 from .heat import Heat
 from .skill import on_time
-from .stats import entry_date, is_cold_clean
+from .stats import entry_date, is_clean, is_cold, is_cold_clean
 from .taxonomy import TAXONOMY, Pair
 
 Classes = dict[str, list[Pair]]
@@ -77,12 +82,51 @@ def compute(entries: list[dict], pairs_of: Callable[[dict], list[Pair]],
         for p, _ in pairs:
             if p not in cov.last_seen or d > cov.last_seen[p]:
                 cov.last_seen[p] = d
-        if (today - d).days > cfg.window_days or not is_cold_clean(e) or not on_time(e, rating_of(e), scfg):
+        if ((today - d).days > cfg.window_days or not is_cold_clean(e) or not on_time(e, rating_of(e), scfg)
+                or e.get("felt") == "struggled"):   # a clean solve you struggled through isn't mastery
             continue
         for _, s in pairs:
             if s and (s not in cov.covered or d > cov.covered[s]):
                 cov.covered[s] = d
     return cov
+
+
+@dataclass(frozen=True)
+class Weakness:
+    sub: str
+    lo: int
+    hi: int
+    kind: str          # "recognition" | "execution" | "speed"
+
+
+def weakness_target(entries: list[dict], pairs_of: Callable[[dict], list[Pair]],
+                    rating_of: Callable[[dict], float | None], today: date,
+                    cfg: CoverageConfig = COVERAGE) -> Weakness | None:
+    """The most recent unresolved weak spot (see module doc), or None.
+
+    Edge cases: entries without a subpattern or a rating are skipped; a later clean solve of the
+    SAME subpattern (any problem, not struggled) resolves it; re-solves/drills don't count either way."""
+    fixed: set[str] = set()
+    for e in sorted(entries, key=lambda e: e["ts"], reverse=True):
+        if (today - entry_date(e)).days > cfg.weak_days:
+            break
+        if not is_cold(e):
+            continue
+        subs = [s for _, s in pairs_of(e) if s]
+        good = is_clean(e) and e.get("felt") != "struggled"
+        if good:
+            fixed.update(subs)
+            continue
+        r = rating_of(e)
+        target = next((s for s in subs if s not in fixed), None)
+        if target is None or r is None:
+            continue
+        if e["reason"] == "pattern" or e.get("felt") == "struggled" or (not e["solved"] and not e["reason"]):
+            kind, (a, b) = "recognition", cfg.weak_recognition
+        else:
+            kind, (a, b) = ("speed" if e["reason"] == "slow" else "execution"), cfg.weak_execution
+        return Weakness(target, round(r + a), round(r + b), kind)
+    return None
 
 
 def focus_targets(cov: Coverage, pattern: str) -> list[str]:
