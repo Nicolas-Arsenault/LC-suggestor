@@ -20,7 +20,7 @@ from typing import Callable
 
 from . import batch as batch_mod
 from . import dashboard_md, decisions, library, llm, queue, readiness, stats, store, tags
-from .config import DataPaths
+from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, normalize_slug
 from .state import CoachState, load_state, make_slot_of, save_state
 
@@ -175,6 +175,8 @@ class Coach:
             "band": state.band,
             "band_message": ev.band.message,
             "band_action": ev.band.action,
+            "goal": {"band": [GOAL.target_low, GOAL.target_high],
+                     "to_go": max(0, GOAL.target_high - state.band[1])},
             "focus": state.focus,
             "focus_label": PATTERNS.get(state.focus, state.focus),
             "focus_message": ev.focus.message,

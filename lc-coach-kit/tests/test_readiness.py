@@ -63,7 +63,8 @@ def test_coverage_requires_all_core_passing():
     assert by_key(ev(st(), [], lambda e: None, TODAY, passing))["coverage"].met
     one_left = dict(passing, tries=replace(base["tries"], rating=1720, attempts=6, gap=130, priority=143))
     c = by_key(ev(st(), [], lambda e: None, TODAY, one_left))["coverage"]
-    assert not c.met and "Tries 1720" in c.value and c.value.startswith(f"{len(CORE_PATTERNS) - 1}/")
+    from app.patterns import core_patterns
+    assert not c.met and "Tries 1720" in c.value and c.value.startswith(f"{len(core_patterns([1700, 1850])) - 1}/")
 
 
 def test_mixed_recognition_needs_samples_and_rate():

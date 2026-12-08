@@ -55,7 +55,11 @@ async function showToday() {
   render(
     h("h1", {}, "Band"),
     h("p", { class: "big" }, fmtBand(t.band)),
-    h("p", { class: "line muted" }, t.band_message),
+    h("p", { class: "line muted" }, t.band_message,
+      t.goal ? h("br") : null,
+      t.goal ? h("span", { class: "small" }, t.goal.to_go
+        ? `Goal ${fmtBand(t.goal.band)} · ${t.goal.to_go} to go`
+        : `Goal ${fmtBand(t.goal.band)} reached`) : null),
     h("h1", {}, "Focus"),
     h("p", { class: "line" }, t.focus_label,
       t.focus_rating !== null ? h("span", { class: "muted" }, ` · ${t.focus_rating} → ${t.focus_bar}`) : null,

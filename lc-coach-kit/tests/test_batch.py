@@ -179,3 +179,9 @@ def test_record_served_never_overwrites_tail():
     fake = b.Batch(items=[], served={"p1": "resolve", "p2": "focus"}, focus="x", focus_slots=0, focus_tagged=0)
     b.record_served(state, fake)
     assert state.served == {"p1": "tail", "p2": "focus"}
+
+
+@pytest.mark.parametrize("tag", ["segment-tree", "binary-indexed-tree", "string-matching", "rolling-hash"])
+def test_competitive_only_topics_are_dropped(tag):
+    assert not b.is_interview_class("x", "Some Problem", {"x": ["array", tag]})
+    assert b.is_interview_class("y", "Some Problem", {"y": ["array", "dynamic-programming"]})

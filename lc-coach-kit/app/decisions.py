@@ -4,9 +4,10 @@ Redesign (user decision 2026-12-07) — replaces rule A ("graduated") and the 8-
 - FOCUS: upskill the current focus pattern until its rating passes the band (≥ band top with
   ≥ 5 attempts), then switch to the core pattern with the largest interview-weighted gap.
   Patterns can decay below the bar and become focus again — practice never "finishes".
-- BAND RAISE (+100): every core pattern is passing for the current band AND there are
-  ≥ band_min_samples live cold entries since the last band change (so the same old data can't
-  raise the band twice in a row — each band must be earned with fresh attempts).
+- BAND RAISE (+100): ≥ 85% of the core patterns are passing for the current band, none is more
+  than 100 below the bar, AND there are ≥ band_min_samples live cold entries since the last band
+  change (so the same old data can't raise the band twice in a row). Core = patterns.core_patterns
+  (band): the 19 base patterns, plus DP variants and shortest paths once the band passes 1800.
 - BAND LOWER (−100): rule C — ≥ band_min_samples LIVE cold entries since the last band change
   and the trailing-12 cold-clean rate < lower_rate. Live only: history is failure-biased.
 - One band change per evaluation; the band window restarts on a change.
@@ -25,7 +26,9 @@ from datetime import date
 from typing import Callable
 
 from .config import DECISIONS, SKILL, STATS, DecisionConfig, SkillConfig, StatsConfig
-from .patterns import CORE_PATTERNS, PATTERNS
+import math
+
+from .patterns import PATTERNS, core_patterns
 from .skill import FocusChoice, PatternSkill, choose_focus, rate_patterns
 from .state import CoachState
 from .stats import is_cold, is_cold_clean, newest_first
@@ -71,26 +74,32 @@ def _fmt_band(band: list[int]) -> str:
 def evaluate_band(state: CoachState, live: list[dict], skills: dict[str, PatternSkill],
                   next_label: str, cfg: DecisionConfig = DECISIONS,
                   scfg: StatsConfig = STATS) -> BandDecision:
-    passing = sum(skills[p].passing for p in CORE_PATTERNS)
-    core = len(CORE_PATTERNS)
+    core_keys = core_patterns(state.band)
+    passing = sum(skills[p].passing for p in core_keys)
+    core = len(core_keys)
+    need = math.ceil(cfg.raise_pass_share * core)
+    far = [skills[p] for p in core_keys if skills[p].gap > cfg.raise_max_gap]
+    ready = passing >= need and not far
     cold = [e for e in newest_first(live) if is_cold(e) and e["ts"] >= state.band_since_ts]
     window = cold[: scfg.trailing_n]
     clean = sum(is_cold_clean(e) for e in window)
     base = dict(passing=passing, core=core, samples=len(cold), clean=clean, trailing=len(window))
-    if passing == core and len(cold) >= cfg.band_min_samples:
+    if ready and len(cold) >= cfg.band_min_samples:
         nb = [state.band[0] + cfg.band_step, state.band[1] + cfg.band_step]
         return BandDecision("raise", new_band=nb, **base, message=(
-            f"Raised to {_fmt_band(nb)} · all {core} patterns ≥ {state.band[1]}"))
+            f"Raised to {_fmt_band(nb)} · {passing}/{core} patterns ≥ {state.band[1]}, "
+            f"none more than {cfg.raise_max_gap} below"))
     if len(cold) >= cfg.band_min_samples and clean / len(window) < cfg.lower_rate:
         nb = [state.band[0] - cfg.band_step, state.band[1] - cfg.band_step]
         return BandDecision("lower", new_band=nb, **base, message=(
             f"Lowered to {_fmt_band(nb)} · {clean}/{len(window)} cold-clean (< {cfg.lower_rate:.0%})"))
-    if passing == core:
+    if ready:
         return BandDecision("hold", **base, message=(
-            f"Holding {_fmt_band(state.band)} · all {core} patterns passing · "
+            f"Holding {_fmt_band(state.band)} · {passing}/{core} patterns passing · "
             f"{len(cold)}/{cfg.band_min_samples} cold attempts at this band before raising"))
     return BandDecision("hold", **base, message=(
-        f"Holding {_fmt_band(state.band)} · {passing}/{core} patterns passing · next: {next_label}"))
+        f"Holding {_fmt_band(state.band)} · {passing}/{core} patterns passing "
+        f"(need {need}, none > {cfg.raise_max_gap} below) · next: {next_label}"))
 
 
 def evaluate(state: CoachState, entries: list[dict], baseline_ts: int, today: date,
@@ -99,7 +108,7 @@ def evaluate(state: CoachState, entries: list[dict], baseline_ts: int, today: da
     """`entries` = the whole log (history is down-weighted inside the rating, never dropped)."""
     live = [e for e in entries if e["ts"] >= baseline_ts]
     skills = rate_patterns(entries, baseline_ts, state.band, today, kcfg)
-    choice = choose_focus(skills, state.focus)
+    choice = choose_focus(skills, state.focus, core_patterns(state.band))
     s = skills[choice.chosen]
     bar = state.band[1]
     label = PATTERNS.get(choice.chosen, choice.chosen)

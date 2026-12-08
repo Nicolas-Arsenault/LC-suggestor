@@ -54,14 +54,47 @@ def ev(st, entries, baseline=BASE):
 def test_no_data_holds_with_passing_count():
     r = ev(state(), [])
     assert r.band.action == "hold" and r.band.passing == 0
-    assert r.band.message.startswith(f"Holding 1600–1750 · 0/{len(CORE_PATTERNS)} patterns passing · next:")
+    assert r.band.message.startswith(f"Holding 1600–1750 · 0/{len(CORE_PATTERNS)} patterns passing (need 17")
 
 
 def test_raise_only_when_every_core_pattern_passes():
     r = ev(state(), all_core_passing())
     assert r.band.action == "raise" and r.band.new_band == [1700, 1850]
-    assert r.band.message == f"Raised to 1700–1850 · all {len(CORE_PATTERNS)} patterns ≥ 1750"
-    assert ev(state(), all_core_passing(skip={"tries"})).band.action == "hold"
+    assert r.band.message == (f"Raised to 1700–1850 · {len(CORE_PATTERNS)}/{len(CORE_PATTERNS)} patterns ≥ 1750, "
+                              "none more than 100 below")
+
+
+def near_bar(start, pattern, n=5):
+    """n entries that leave `pattern` rated a bit under 1750 (within 100): clean/miss mix at 1700."""
+    t = TOPIC_FOR[pattern]
+    return [mk(start + i, (t,), rating=1700, **({} if i % 3 else MISS)) for i in range(n)]
+
+
+def test_raise_with_most_passing_and_none_far_below():
+    skip = {"tries", "topo_sort"}                       # 17/19 passing
+    entries = all_core_passing(skip=skip) + near_bar(500, "tries") + near_bar(600, "topo_sort")
+    r = ev(state(), entries)
+    assert r.band.passing == 17 and r.band.action == "raise"
+
+
+def test_no_raise_when_one_pattern_is_far_below():
+    entries = all_core_passing(skip={"tries"}) + [mk(700 + i, ("Trie",), rating=1500, **MISS) for i in range(6)]
+    r = ev(state(), entries)
+    assert r.band.passing == 18 and r.band.action == "hold" and "next: Tries" in r.band.message
+
+
+def test_no_raise_below_85_percent():
+    skip = {"tries", "topo_sort", "design_lld"}         # 16/19 < 17
+    entries = all_core_passing(skip=skip) + sum((near_bar(800 + 10 * i, p) for i, p in enumerate(skip)), [])
+    assert ev(state(), entries).band.action == "hold"
+
+
+def test_advanced_patterns_join_core_past_1800():
+    from app.patterns import ADVANCED_PATTERNS, core_patterns
+    assert core_patterns([1600, 1750]) == CORE_PATTERNS
+    assert core_patterns([1700, 1850])[-len(ADVANCED_PATTERNS):] == ADVANCED_PATTERNS
+    r = ev(state(band=[1700, 1850]), [])
+    assert r.band.core == len(CORE_PATTERNS) + len(ADVANCED_PATTERNS)
 
 
 def test_lower_rule_c_needs_ten_live_cold_samples():

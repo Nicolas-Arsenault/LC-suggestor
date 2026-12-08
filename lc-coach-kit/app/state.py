@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable
 
-from .patterns import RatingsIndex, normalize_slug
+from .patterns import RatingsIndex, core_patterns, normalize_slug
 from .skill import choose_focus, rate_patterns
 from .store import StoreError, load_json, save_json_atomic
 
@@ -75,7 +75,7 @@ def seed_from_coach_log(coach: dict, baseline_ts: int, entries: list[dict] | Non
     if len(band) != 2 or band[0] >= band[1]:
         raise StoreError(f"invalid meta.band {band!r}")
     skills = rate_patterns(entries or [], baseline_ts, band, today or date.today())
-    focus = choose_focus(skills, None).chosen
+    focus = choose_focus(skills, None, core_patterns(band)).chosen
     return CoachState(band=band, band_since_ts=baseline_ts, focus=focus, focus_since_ts=baseline_ts)
 
 

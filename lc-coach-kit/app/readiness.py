@@ -12,7 +12,7 @@ from datetime import date
 
 from .config import READINESS, STATS, ReadinessConfig, StatsConfig
 from .decisions import LEAK_BUCKETS, SlotOf
-from .patterns import CORE_PATTERNS, is_mock
+from .patterns import core_patterns, is_mock
 from .skill import PatternSkill
 from .state import CoachState
 from .stats import REASON_TO_BUCKET, decision_window, is_clean, is_cold, is_cold_clean, newest_first
@@ -46,13 +46,14 @@ def evaluate(state: CoachState, live: list[dict], slot_of: SlotOf, today: date,
         f"band ≥ {cfg.ready_band_low} and ≥ {cfg.band_clean_min}/{scfg.trailing_n} cold-clean"))
 
     # 2. Coverage: every core pattern rated at the band's bar (skill.py "passing").
-    passing = [p for p in CORE_PATTERNS if skills[p].passing]
-    weakest = sorted((skills[p] for p in CORE_PATTERNS if not skills[p].passing), key=lambda s: -s.priority)
+    core = core_patterns(state.band)
+    passing = [p for p in core if skills[p].passing]
+    weakest = sorted((skills[p] for p in core if not skills[p].passing), key=lambda s: -s.priority)
     out.append(Criterion(
         "coverage", "All core patterns passing", not weakest,
-        f"{len(passing)}/{len(CORE_PATTERNS)} rated ≥ {state.band[1]}"
+        f"{len(passing)}/{len(core)} rated ≥ {state.band[1]}"
         + (" · weakest: " + ", ".join(f"{s.label} {round(s.rating)}" for s in weakest[:3]) if weakest else ""),
-        f"{len(CORE_PATTERNS)}/{len(CORE_PATTERNS)} rated ≥ band top, ≥ 5 attempts each"))
+        f"{len(core)}/{len(core)} rated ≥ band top, ≥ 5 attempts each"))
 
     # 3. Cross-pattern cold recognition in the mixed tail.
     win = decision_window(live, today, scfg)

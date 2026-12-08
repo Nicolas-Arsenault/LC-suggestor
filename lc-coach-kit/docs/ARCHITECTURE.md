@@ -100,6 +100,19 @@ problems for spaced repetition**.
 - **Validation:** a malformed state (bad band, unknown field) raises `StoreError`. Nothing is guessed.
 - **`make_slot_of`:** `served` is keyed by slug. Entries are normalized to their slug before the lookup.
 
+## Goal: interview problems up to 1800–2000 (user, 2026-12-08)
+Some big-tech loops go as far as 1800–2000 difficulty, so the app keeps climbing past "big-tech ready"
+(1700–1800), but **only on interview-type problems**:
+- **Core patterns grow with the band** (`patterns.core_patterns`). The 19 base patterns apply at every band. Once the
+  bar reaches 1850 (the band holds 1800+ problems), five interview patterns of the hard end join: DP knapsack,
+  DP subsequence/LIS, interval DP, bitmask DP and **shortest paths** (Dijkstra / 0-1 BFS / Floyd–Warshall, its own
+  pattern now, no longer inside graphs).
+- **Competitive-only topics are filtered out** (`batch.DROP_TAGS`): segment tree, Fenwick tree, string matching,
+  rolling hash / hash function, suffix array, SCC / biconnected components, Eulerian circuits, interactive and
+  randomized. They make up much of the 1800+ pool but are rarely asked at big tech (user decision).
+- **Goal display:** `config.GoalConfig` (1800–2000). Today shows "Goal 1800–2000 · N to go", where N = 2000 − bar.
+  The goal is reached when the passing bar is ≥ 2000. The readiness checklist stays as the milestone on the way.
+
 ## `skill.py` — pattern ratings (replaces "graduated")
 **Why:** the old rule A marked a pattern `graduated` once and never looked at it again. The app is meant to be
 continuous, so every pattern now has a rating that rises and falls with your results (user decision 2026-12-07).
@@ -121,7 +134,7 @@ pattern its topics map to (`Mock` is not a pattern).
 - **UI state:** passing (green) · near = within 100 of the bar (amber) · below (red) · probe = < 5 attempts (grey).
 - **History is included at half weight** (user choice), even though it's failure-biased; recency decay fades it out.
 
-**Focus (interview-optimizing).** Candidates are core patterns (`CORE_PATTERNS`) that aren't passing.
+**Focus (interview-optimizing).** Candidates are the band's core patterns (`patterns.core_patterns(band)`) that aren't passing.
 - **Priority** = gap × interview weight, weight = `1 + min(freq, 20)/20` from `PATTERN_FREQUENCY`
   (Arrays & hashing 2.0, DP 1.75, graphs 1.6, greedy 1.45, union-find 1.15, tries 1.1).
   - **Cap at 20%:** Arrays & hashing (53%) is a catch-all tag; uncapped, an *untested* arrays pattern outranked
@@ -137,7 +150,9 @@ pattern its topics map to (`Mock` is not a pattern).
 ## `decisions.py`
 `evaluate(state, entries, baseline_ts, today)` is pure and returns every number used plus a one-line message.
 `apply` returns a new state and records *why* in `band_history` / `focus_history`. Thresholds: `DecisionConfig`.
-- **Raise (+100):** every core pattern is passing **and** ≥ 10 live cold attempts since the last band change.
+- **Raise (+100):** ≥ 85% of the core patterns are passing, **none** is more than 100 below the bar, **and** ≥ 10 live
+  cold attempts since the last band change (user decision 2026-12-08; it was "all passing"). One rare pattern can't block
+  the climb, but no weak spot can hide either: an untested pattern sits 150 below the bar, so it has to be tried.
   - The second condition stops the same old data from raising the band twice in a row: each band is earned
     with fresh attempts. After a raise the bar moves up, so most patterns fall below it again: the loop is continuous.
 - **Lower (−100):** rule C, unchanged: ≥ 10 live cold entries since the last band change and the trailing-12
@@ -185,7 +200,8 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 - **No repeats:** everything attempted (any name variant), everything previously served, plus the coach log's
   `problems` and `still_open_proposed`.
 - **Interview-class filter:** default KEEP. DROP when cached LeetCode tags include an exotic topic (game theory,
-  brainteaser, probability, number theory, combinatorics, geometry, …) or the title says Nim/Probability.
+  brainteaser, probability, number theory, combinatorics, geometry, …) or a competitive-only technique (segment/Fenwick
+  tree, string matching, rolling hash, suffix array, SCC, Euler, …; see the Goal section), or the title says Nim/Probability.
   The KEEP-OVERRIDE classics always stay.
   - **Limitation:** contest-specific one-offs can't be detected offline. Focus picks made by the CLI (M7) get the rubric.
 - **Focus pattern knowledge:** zerotrac has no tags, so focus slots use, in order:
@@ -307,7 +323,7 @@ Only live entries count. Thresholds are in `config.ReadinessConfig`.
 | # | Criterion | Met when |
 |---|---|---|
 | 1 | Band | band low ≥ 1700 **and** ≥ 8 of the trailing 12 cold attempts rated ≥ 1700 are cold-clean |
-| 2 | Coverage | every pattern in `patterns.CORE_PATTERNS` (19 keys, the library's checklist) is passing (rated ≥ band top, ≥ 5 attempts) |
+| 2 | Coverage | every core pattern for the band (`patterns.core_patterns`; 19, or 24 past 1800) is passing (rated ≥ band top, ≥ 5 attempts) |
 | 3 | Mixed recognition | ≥ 70% cold-clean over mixed-tail cold attempts in the window, with **≥ 10** of them |
 | 4 | Leaks | < 15% of in-window cold misses are execution/reading, with **≥ 10** cold attempts in the window |
 | 5 | Mocks | ≥ 5 clean entries with the `Mock` topic (the Log form's "Timed mock" checkbox) |

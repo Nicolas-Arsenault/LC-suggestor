@@ -102,9 +102,14 @@ when it's rated at the band's top with ≥ 5 attempts.
 - Focus = the pattern where improving pays off most in interviews (gap to the bar × how often it's asked).
   It stays until it passes; focus problems are served at that pattern's own level.
 - Patterns can slip below the bar again and come back into focus. Nothing is ever "done".
-- When every core pattern passes (and you've done 10 cold problems at this band), the band rises by 100.
+- When at least 85% of core patterns pass, none is more than 100 below the bar, and you've done 10 cold problems
+  at this band, the band rises by 100.
   It drops by 100 if fewer than 35% of your last 12 cold attempts are clean.
 Decisions apply automatically and always show why.
+
+**Goal: interview problems up to 1800–2000.** Past big-tech ready (1700–1800) the band keeps climbing, on interview-type
+problems only: DP variants and shortest paths join the core patterns once the band passes 1800, while
+competitive-only topics (segment/Fenwick trees, string algorithms, …) are filtered out.
 Tick **Timed mock** when logging a mock interview.
 
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).
