@@ -106,8 +106,8 @@ def interview_weight(pattern: str, freq: Freq | None = None) -> float:
 
 def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today: date,
                   cfg: SkillConfig = SKILL, freq: Freq | None = None,
-                  estimated: Callable[[dict], tuple[float, float] | None] | None = None
-                  ) -> dict[str, PatternSkill]:
+                  estimated: Callable[[dict], tuple[float, float] | None] | None = None,
+                  patterns_of: Callable[[dict], list[str]] | None = None) -> dict[str, PatternSkill]:
     """Rate every pattern (all keys except "other") for `band`. Pure.
 
     Entries before `baseline_ts` count with history_weight; redo/drill with redo_weight.
@@ -115,6 +115,8 @@ def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today:
     An entry without a rating uses `estimated(entry)` when it gives one (estimate.py), weighted
     `estimated(entry)` → (rating, weight) for problems with an estimated rating (estimate.py; the
     weight reflects the measured estimate error); otherwise the band midpoint, as before.
+    `patterns_of(entry)` gives the attempt's patterns (Coach.attempt_patterns: your subpattern
+    topic > the problem's classification > your plain topics); default: the logged topics only.
     """
     low, high = band
     mid = (low + high) / 2
@@ -134,7 +136,7 @@ def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today:
             else:
                 r = mid
         sc = outcome_score(e, cfg)
-        for p in patterns_for_entry(e):
+        for p in (patterns_of or patterns_for_entry)(e):
             if p in samples:
                 samples[p].append((w, float(r), sc))
                 counts[p] += 1

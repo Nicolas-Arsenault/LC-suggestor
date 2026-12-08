@@ -44,11 +44,11 @@ def test_startup_creates_backups(paths, client):
 
 
 def test_today_with_only_history_holds_and_rates_focus(client):
-    from app.patterns import CORE_PATTERNS
+    from app.patterns import core_patterns
     t = client.get("/api/today").json()
     assert t["band"] == [1600, 1750]
-    assert t["band_message"].startswith(f"Holding 1600–1750 · 0/{len(CORE_PATTERNS)} patterns passing")
-    assert t["focus"] in CORE_PATTERNS and t["focus_bar"] == 1750
+    assert t["band_message"].startswith(f"Holding 1600–1750 · 0/{len(core_patterns([1600, 1750]))} patterns passing")
+    assert t["focus"] in core_patterns([1600, 1750]) and t["focus_bar"] == 1750
     assert isinstance(t["focus_rating"], int) and t["focus_why"]
     assert t["due_count"] == 1          # the old Happy Students miss is due
     assert t["goal"] == {"band": [1800, 2000], "to_go": 250}

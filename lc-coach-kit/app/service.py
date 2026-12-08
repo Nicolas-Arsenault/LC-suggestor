@@ -19,9 +19,10 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import catalog, dashboard_md, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
+from . import catalog, classify, dashboard_md, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
 from .config import GOAL, DataPaths
-from .patterns import PATTERNS, RatingsIndex, normalize_slug
+from .patterns import PATTERNS, RatingsIndex, normalize_slug, patterns_for_entry
+from .taxonomy import SUBPATTERNS, TAXONOMY, explicit_pairs
 from .state import CoachState, load_state, make_slot_of, save_state
 
 Clock = Callable[[], datetime]
@@ -43,7 +44,7 @@ class Coach:
     def __init__(self, paths: DataPaths, clock: Clock = datetime.now,
                  focus_picker: batch_mod.FocusPicker | None = None,
                  cli: llm.ClaudeCLI | None = None, tag_fetcher: tags.TagFetcher | None = None,
-                 auto_tags: bool = False, auto_estimates: bool = False):
+                 auto_tags: bool = False, auto_estimates: bool = False, auto_classify: bool = False):
         """cli=None disables every LLM feature (tests, or no CLI installed). When a cli is given
         and no explicit focus_picker, batches ask the CLI to pick focus problems.
         auto_tags=True fetches LeetCode topic tags in the background automatically (see
@@ -52,6 +53,7 @@ class Coach:
         (auto_refine_estimates); off by default so tests never call the CLI."""
         self.auto_tags = auto_tags
         self.auto_estimates = auto_estimates
+        self.auto_classify = auto_classify  # background CLI classification (auto_classify_problems)
         self.paths = paths
         self.clock = clock
         self.cli = cli
@@ -62,6 +64,7 @@ class Coach:
         self._mtime_cache: dict[str, tuple[float | None, object]] = {}
         self.base_index = RatingsIndex.load(paths.ratings)  # zerotrac only
         self.refiner = estimate.EstimateRefiner(paths.estimates)
+        self.classifier = classify.Classifier(paths.classifications)
         self.refresh_estimates()
         store.load_log(paths.log)  # fail fast on a broken log before anything else
         store.ensure_backup(paths.log, paths.backups, self.today())
@@ -113,6 +116,79 @@ class Coach:
 
     def _catalog(self) -> dict[str, dict]:
         return self._cached(self.paths.catalog, catalog.load)
+
+    def _classes(self) -> dict:
+        """slug → [(pattern, subpattern)] from data/classifications.json (classify.py)."""
+        return self._cached(self.paths.classifications, classify.load)
+
+    def _slug(self, entry: dict) -> str:
+        return normalize_slug(entry["name"], entry["url"], self.index)[0]
+
+    def attempt_pairs(self, entry: dict) -> list[tuple[str, str | None]]:
+        """What an attempt drilled, in priority order (user decision 2026-12-08):
+        1. a subpattern you typed or picked in the Log form (a taxonomy label topic, e.g. "Two heaps")
+        2. the problem's CLI classification
+        3. your plain topics (subpattern unknown), while the problem isn't classified yet
+        """
+        return (explicit_pairs(entry) or self._classes().get(self._slug(entry))
+                or [(p, None) for p in patterns_for_entry(entry)])
+
+    def attempt_patterns(self, entry: dict) -> list[str]:
+        out: list[str] = []
+        for p, _ in self.attempt_pairs(entry):
+            if p not in out:
+                out.append(p)
+        return out
+
+    def classify_targets(self) -> list[dict]:
+        """Problems to classify, most important first: everything you logged, then problems big tech
+        asked (hottest first), then candidates within ±150 of the band (nearest the bar first)."""
+        cat, index = self._catalog(), self.index
+        log = self._log()
+        out: dict[str, dict] = {}
+
+        def add(slug: str, title: str) -> None:
+            if slug in out:
+                return
+            q = cat.get(slug) or {}
+            out[slug] = {"slug": slug, "title": q.get("title") or title,
+                         "difficulty": q.get("difficulty", ""), "tags": q.get("tags", [])}
+        for e in log["entries"]:
+            slug = self._slug(e)
+            item = index.by_slug.get(slug)
+            add(slug, item["title"] if item else str(e["name"]).split(". ", 1)[-1].strip())
+        h = self._heat()[0]
+        for s in sorted((s for s, q in cat.items() if h.heat.get(s, 0) > 0 and q["difficulty"] != "EASY"),
+                        key=lambda s: -h.heat[s]):
+            add(s, cat[s]["title"])
+        try:
+            state = self._state(log)
+            lo, hi = state.band[0] - 150, state.band[1] + 150
+            near = sorted((x for x in index.by_slug.values() if lo <= x["rating"] <= hi),
+                          key=lambda x: abs(x["rating"] - state.band[1]))
+            for x in near:
+                add(x["slug"], x["title"])
+        except store.StoreError:
+            pass
+        return list(out.values())
+
+    def auto_classify_problems(self) -> bool:
+        """Start the background CLI classification of unclassified targets (auto mode + CLI)."""
+        if not self.auto_classify or not self.llm_available():
+            return False
+        return self.classifier.start(self.classify_targets(), lambda items: llm.classify_problems(self.cli, items))
+
+    def classification_view(self, name: str, url: str = "") -> dict:
+        """For the Log form: what the problem was classified as, plus the subpattern menu."""
+        slug = normalize_slug(name, url, self.index)[0]
+        pairs = self._classes().get(slug) or []
+        return {"slug": slug, "classified": [{"pattern": p, "pattern_label": PATTERNS.get(p, p),
+                                              "subpattern": s, "label": SUBPATTERNS.get(s, "")} for p, s in pairs],
+                "menu": [{"pattern": p, "pattern_label": PATTERNS.get(p, p),
+                          "subpatterns": [SUBPATTERNS[f"{p}/{n}"] for n, _ in subs]} for p, subs in TAXONOMY.items()]}
+
+    def classify_status(self) -> dict:
+        return {"classified": len(self._classes()), **self.classifier.status.to_dict()}
 
     @property
     def index(self) -> RatingsIndex:
@@ -170,7 +246,8 @@ class Coach:
 
     def _evaluate(self, log: dict, state: CoachState) -> decisions.Evaluation:
         return decisions.evaluate(state, log["entries"], self._baseline(log), self.today(),
-                                  freq=self._freq(), estimated=self._estimated_rating)
+                                  freq=self._freq(), estimated=self._estimated_rating,
+                                  patterns_of=self.attempt_patterns)
 
     def _decide_and_save(self, log: dict) -> decisions.Evaluation:
         """Re-evaluate after a change, apply fired decisions, persist state, refresh the md mirror."""
@@ -179,7 +256,8 @@ class Coach:
         new_state = decisions.apply(state, ev, self.now_ms())
         save_state(self.paths.coach_log, new_state)
         self._write_md(log, new_state)
-        self.auto_fetch_tags()  # a band change brings new untagged candidates
+        self.auto_fetch_tags()        # a band change brings new untagged candidates
+        self.auto_classify_problems()  # a new logged problem / band brings unclassified ones
         return ev
 
     def _readiness(self, log: dict, state: CoachState,
@@ -301,6 +379,7 @@ class Coach:
             "readiness": [c.to_dict() for c in self._readiness(log, state, ev)],
             "heat": self.heat_status(),
             "ratings": self.ratings_status(),
+            "classify": self.classify_status(),
             "live_count": len(live),
             "history_count": len(history),
         }
@@ -361,7 +440,8 @@ class Coach:
                                            focus_rating=fs.rating if fs else None,
                                            unsettled={p for p, s in skills.items() if not s.passing},
                                            heat=self._heat()[0], freq=self._freq(),
-                                           premium={s for s, q in self._catalog().items() if q.get("paid")})
+                                           premium={s for s, q in self._catalog().items() if q.get("paid")},
+                                           classes=self._classes())
             batch_mod.record_served(state, out)
             batch = {"date": self.today().isoformat(), "created_ts": self.now_ms(),
                      "items": [i.public() for i in out.items],

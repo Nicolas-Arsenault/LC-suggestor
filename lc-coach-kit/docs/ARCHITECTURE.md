@@ -23,6 +23,8 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
 | `app/catalog.py` | LeetCode problem list (difficulty, acceptance, premium, tags) in ~42 paged requests. |
 | `app/estimate.py` | Estimated ratings for unrated hot problems: data fit + background Claude CLI refinement. |
+| `app/taxonomy.py` | Pattern → subpattern table (the variants big tech asks); subpattern labels double as log topics. |
+| `app/classify.py` | Claude CLI classifies problems into (pattern, subpattern), cached; background job. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
 | `app/bootstrap.py` | First-run setup for `./run.sh`: creates missing data files, downloads public ratings once. |
@@ -356,6 +358,44 @@ company, the combined big-tech signal, recency-weighted). The static `PATTERN_FR
 - **Unrated classics:** zerotrac rates only contest problems (#746 onward). Only 43 of the 200 hottest MEDIUM/HARD
   problems are rated. *Estimated ratings* (below) fixed this.
 - **UI:** Progress says whether ratings are weighted by big-tech data (count and date) or by the built-in table.
+
+## Classification (`taxonomy.py`, `classify.py`) — what each attempt drilled
+**Why (user, 2026-12-08):** pattern ratings came only from the topics you typed, so a missing or wrong topic skewed
+them. LeetCode tags can't see intervals, ad-hoc observations or any subpattern either.
+- **Taxonomy:** every pattern has 1–6 subpatterns (ids `pattern/name`), ~100 in total.
+  - New pattern **Ad-hoc / observation**: invariant/parity, contribution counting, constructive, reduce to
+    sort/count, simulation shortcut, math-lite.
+  - It's core from bar 1750, with a static frequency of 8 (≈ greedy), because no LeetCode tag measures it.
+  - The label of a subpattern is also a valid log topic ("Two heaps" → heap).
+  - Changing the table changes `TAXONOMY_VERSION`, which re-classifies everything.
+- **Classifier:** `llm.classify_problems`, 30 problems per call, ~19 s per call.
+  - Input: slug, title, difficulty and LeetCode tags.
+  - Output: 1–2 subpattern ids, constrained by a JSON-schema enum. The prompt says to classify by the core
+    insight, use ad-hoc only when no named technique applies, and put intervals under intervals even when
+    tagged array/sorting.
+- **Background job:** the `Classifier` saves after every chunk and stops after 3 failed calls in a row. It starts
+  with the server and after every log change. Off switch: `LC_AUTO_CLASSIFY=0`.
+- **Targets, in order:** every logged problem (by slug, or by title for unrated classics), then the problems
+  big tech asked (hottest first), then candidates within ±150 of the band. That was 2,196 problems
+  (~74 calls) on 2026-12-08. After that, only new candidates.
+- **Cache:** `data/classifications.json` holds `{_version, items: {slug: [{subpattern}]}}`. Invalid ids are dropped,
+  and an outdated version counts as empty.
+- **Real check:** a 30-problem sample of hot problems was all plausible: Meeting Rooms II → overlap count, Find
+  Median → two heaps, Sliding Window Maximum → monotonic deque, Koko → binary search on answer.
+  `python -m app.classify --check` reports agreement with LeetCode tags, ignoring the catch-all array tag.
+- **Attempts:** `Coach.attempt_pairs(entry)` decides what an attempt drilled, in this order:
+  1. a subpattern you picked or typed in the Log form
+  2. the problem's classification
+  3. your plain topics, while the problem isn't classified yet
+  - Pattern ratings and decisions use it (`rate_patterns(patterns_of=…)`).
+  - **Breaking change:** your old topics no longer decide the pattern of a classified problem. You can still
+    override it by picking a subpattern.
+  - Not changed: the LLM digest's live fail-rates (`stats.pattern_stats`) still use logged topics.
+- **Batches:** a problem's patterns come from its classification first, then its tags
+  (`batch.patterns_of(slug, tags, classes)`). That fixes focus slots for intervals and ad-hoc, which have no
+  LeetCode tag.
+- **Log form:** "What it drilled" shows the classification (`GET /api/classification?name=&url=`) and a subpattern
+  picker grouped by pattern. A pick is saved as a topic; the schema is unchanged.
 
 ## LeetCode catalog (`catalog.py`)
 - **What:** LeetCode's problem-list GraphQL query (`questionList`, 100 per page, 1 request/second, ~42 requests).

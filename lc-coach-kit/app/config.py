@@ -82,6 +82,11 @@ class DataPaths:
         return self.data_dir / "lc_catalog.json"
 
     @property
+    def classifications(self) -> Path:
+        """Problem → subpattern classification cache (app/classify.py); git-ignored."""
+        return self.data_dir / "classifications.json"
+
+    @property
     def estimate_calibration(self) -> Path:
         """Calibration written by `python -m app.estimate --benchmark` (overrides EstimateConfig)."""
         return self.data_dir / "estimate_calibration.json"
