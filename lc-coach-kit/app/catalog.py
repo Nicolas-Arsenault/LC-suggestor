@@ -11,13 +11,18 @@ generic User-Agent, no user data. Verified against the live endpoint on 2026-12-
 
 Cache `data/lc_catalog.json` (git-ignored):
     {"fetched": "YYYY-MM-DD", "questions": {slug: {"title", "id", "difficulty": "EASY|MEDIUM|HARD",
-                                                    "ac_rate": float %, "paid": bool, "tags": [slug]}}}
+                                                    "ac_rate": float %, "paid": bool, "tags": [slug],
+                                                    "likes", "dislikes", "submissions", "hints": n,
+                                                    "similar": [slug]}}}
+The last five fields are features for estimate.py's data model (added 2026-12-08). They're
+optional: a catalog saved before then lacks them, and the model treats missing values as 0.
 Failure modes: HTTP 403/429 or any error stops the download (CatalogError) and writes nothing;
 bootstrap only warns, and an older copy is kept.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from datetime import date
@@ -30,7 +35,7 @@ from .tags import GRAPHQL_URL, USER_AGENT, PostJSON, TagFetchError, urllib_post_
 
 QUERY = ("query q($skip: Int, $limit: Int) { questionList(categorySlug: \"\", limit: $limit, skip: $skip, "
          "filters: {}) { totalNum data { titleSlug title questionFrontendId difficulty acRate isPaidOnly "
-         "topicTags { slug } } } }")
+         "topicTags { slug } likes dislikes stats hints similarQuestions } } }")
 PAGE = 100
 MIN_QUESTIONS = 1000  # sanity check on a download
 
@@ -66,13 +71,33 @@ def fetch_catalog(post: PostJSON = urllib_post_json, sleep: Callable[[float], No
                     "title": str(q["title"]), "id": str(q.get("questionFrontendId") or ""),
                     "difficulty": str(q["difficulty"]).upper(), "ac_rate": float(q["acRate"]),
                     "paid": bool(q.get("isPaidOnly")),
-                    "tags": [t["slug"] for t in q.get("topicTags") or [] if t.get("slug")]}
+                    "tags": [t["slug"] for t in q.get("topicTags") or [] if t.get("slug")],
+                    **_features(q)}
             except (KeyError, TypeError, ValueError):
                 continue  # one malformed row doesn't spoil the catalog
         skip += PAGE
     if len(questions) < MIN_QUESTIONS:
         raise CatalogError(f"LeetCode problem list looks wrong ({len(questions)} problems)")
     return {"fetched": (today or date.today()).isoformat(), "questions": questions}
+
+
+def _features(q: dict) -> dict:
+    """Optional model features from one questionList row; bad or missing values → 0 / []."""
+    def num(v) -> int:
+        try:
+            return max(0, int(v))
+        except (TypeError, ValueError):
+            return 0
+    try:
+        subs = num(json.loads(q.get("stats") or "{}").get("totalSubmissionRaw"))
+    except (TypeError, ValueError, AttributeError):
+        subs = 0
+    try:
+        similar = [s["titleSlug"] for s in json.loads(q.get("similarQuestions") or "[]") if s.get("titleSlug")]
+    except (TypeError, ValueError, AttributeError):
+        similar = []
+    return {"likes": num(q.get("likes")), "dislikes": num(q.get("dislikes")), "submissions": subs,
+            "hints": len(q.get("hints") or []), "similar": similar}
 
 
 def load(path: Path) -> dict[str, dict]:

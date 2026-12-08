@@ -128,15 +128,21 @@ class Coach:
             return False
         rated = {s: x["rating"] for s, x in self.base_index.by_slug.items()}
         old = estimate.load(self.paths.estimates)
-        new = estimate.refresh(cat, rated, self._heat()[0], old)
+        new = estimate.refresh(cat, rated, self._heat()[0], old, calibration=self._calibration())
         if new != old:
             store.save_json_atomic(self.paths.estimates, new)
         return True
 
-    def _estimated_rating(self, entry: dict) -> float | None:
-        """Estimated rating of an entry's problem (None when zerotrac-rated or unknown)."""
+    def _calibration(self) -> dict:
+        return estimate.load_calibration(self.paths.estimate_calibration)
+
+    def _estimated_rating(self, entry: dict) -> tuple[float, float] | None:
+        """(estimated rating, attempt weight) of an entry's problem; None when zerotrac-rated or
+        unknown. The weight comes from the measured estimate error (estimate.skill_weight)."""
         item = self.index.by_slug.get(normalize_slug(entry["name"], entry["url"], self.index)[0])
-        return float(item["rating"]) if item and item.get("estimated") else None
+        if not item or not item.get("estimated"):
+            return None
+        return float(item["rating"]), estimate.skill_weight(self._calibration())
 
     def auto_refine_estimates(self) -> bool:
         """Start the background CLI refinement of data-only estimates (auto mode + CLI available)."""
@@ -149,7 +155,9 @@ class Coach:
 
     def ratings_status(self) -> dict:
         c = estimate.counts(estimate.load(self.paths.estimates))
-        return {"rated": len(self.base_index.by_slug), **c, "refining": self.refiner.status.to_dict()}
+        cal = self._calibration()
+        return {"rated": len(self.base_index.by_slug), **c, "refining": self.refiner.status.to_dict(),
+                "accuracy": cal.get("mae"), "accuracy_note": cal.get("note", "")}
 
     def _state(self, log: dict) -> CoachState:
         if not self.paths.coach_log.exists():
