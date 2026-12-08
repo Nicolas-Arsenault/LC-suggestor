@@ -206,7 +206,7 @@ def choose_focus(skills: dict[str, PatternSkill], current: str | None,
         s = skills[cur]
         fail = f", {s.fail_rate:.0%} not clean" if s.fail_rate is not None else ""
         return FocusChoice(cur, cur, False,
-                           f"stays the focus until it passes · {s.attempts} attempts{fail}")
+                           f"stays the focus until it passes or the block ends (10 attempts / 7 days) · {s.attempts} attempts{fail}")
     cands = [skills[p] for p in core if not skills[p].passing and not (block_done and p == cur)]
     if not cands:
         keep = cur or core[0]
