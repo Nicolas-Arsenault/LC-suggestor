@@ -98,16 +98,28 @@ def test_advanced_patterns_join_core_past_1800():
     assert r.band.core == len(CORE_PATTERNS) + len(ADVANCED_PATTERNS)
 
 
-def test_lower_rule_c_needs_ten_live_cold_samples():
-    assert ev(state(), seq("c" * 4 + "m" * 8)).band.action == "lower"   # 4/12 < 35%
-    assert ev(state(), seq("c" * 5 + "m" * 7)).band.action == "hold"    # 5/12 ≥ 35%
-    assert ev(state(), seq("m" * 9)).band.action == "hold"              # 9 < 10 samples
+def misses_everywhere(n_per=1, rating=1400, start=0):
+    """Misses on easy problems across every core pattern: every rating falls well below 1600."""
+    out, i = [], start
+    for p in CORE_PATTERNS:
+        for _ in range(n_per):
+            out.append(mk(i, (TOPIC_FOR[p],), rating=rating, **MISS))
+            i += 1
+    return out
+
+
+def test_lower_when_median_pattern_rating_is_below_the_band():
+    r = ev(state(), misses_everywhere(2))
+    assert r.band.action == "lower" and "median pattern rating" in r.band.message
+    # being at your edge (misses on HARD problems in one pattern) never lowers: ratings account for it
+    assert ev(state(), seq("c" * 4 + "m" * 8)).band.action == "hold"
+    assert ev(state(), misses_everywhere(1)[:9]).band.action == "hold"   # 9 < 10 samples
 
 
 def test_lower_ignores_history_and_redo():
-    hist = seq("m" * 12)
-    assert ev(state(), hist, baseline=BASE + 100).band.action == "hold"  # all pre-baseline
-    redo = [mk(i, kind="redo", **MISS) for i in range(12)]
+    hist = misses_everywhere(2)
+    assert ev(state(), hist, baseline=BASE + 1000).band.action == "hold"  # all pre-baseline: no samples
+    redo = [dict(e, kind="redo") for e in misses_everywhere(2)]
     assert ev(state(), redo).band.action == "hold"
 
 
@@ -156,3 +168,16 @@ def test_apply_hold_changes_nothing_and_does_not_mutate():
     st = state()
     new = d.apply(st, ev(st, seq("c")), now_ts=9)
     assert new == st and new is not st
+
+
+def test_focus_rotates_after_a_block_without_passing():
+    from datetime import datetime
+    since = int(datetime(2026, 12, 18).timestamp() * 1000)
+    st = state(focus="linked_list", focus_since_ts=since)
+    assert ev(st, []).choice.chosen == "linked_list"                     # 2 days, 0 attempts: keep
+    old = state(focus="linked_list", focus_since_ts=int(datetime(2026, 12, 10).timestamp() * 1000))
+    c = ev(old, []).choice
+    assert c.chosen != "linked_list" and c.switched and "block done (10 days on it)" in c.why
+    many = [mk(i, ("Linked list",), rating=1500, **MISS) for i in range(10)]
+    st2 = state(focus="linked_list", focus_since_ts=BASE)
+    assert "10 attempts" in ev(st2, many).choice.why

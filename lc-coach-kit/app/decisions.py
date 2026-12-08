@@ -1,15 +1,17 @@
 """Band and focus decisions, driven by per-pattern skill ratings (app/skill.py).
 
 Redesign (user decision 2026-12-07) — replaces rule A ("graduated") and the 8-of-12 raise:
-- FOCUS: upskill the current focus pattern until its rating passes the band (≥ band top with
-  ≥ 5 attempts), then switch to the core pattern with the largest interview-weighted gap.
+- FOCUS: practise the current focus pattern until it passes the band (≥ band top, ≥ 5 attempts,
+  key subpatterns covered) OR its block ends (10 attempts / 7 days, user decision 2026-12-08), then
+  switch to the core pattern with the largest expected-readiness gain (expected.py).
   Patterns can decay below the bar and become focus again — practice never "finishes".
 - BAND RAISE (+100): ≥ 85% of the core patterns are passing for the current band, none is more
   than 100 below the bar, AND there are ≥ band_min_samples live cold entries since the last band
   change (so the same old data can't raise the band twice in a row). Core = patterns.core_patterns
   (band): the 19 base patterns, plus DP variants and shortest paths once the band passes 1800.
-- BAND LOWER (−100): rule C — ≥ band_min_samples LIVE cold entries since the last band change
-  and the trailing-12 cold-clean rate < lower_rate. Live only: history is failure-biased.
+- BAND LOWER (−100): ≥ band_min_samples LIVE cold entries since the last band change and the
+  median core-pattern rating is > 50 below the band's low end (replaced rule C on 2026-12-08, see
+  DecisionConfig).
 - One band change per evaluation; the band window restarts on a change.
 
 Contract
@@ -21,14 +23,15 @@ Contract
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
-from datetime import date
+import statistics
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Callable
 
 from .config import DECISIONS, SKILL, STATS, DecisionConfig, SkillConfig, StatsConfig
 import math
 
-from .patterns import PATTERNS, core_patterns
+from .patterns import PATTERNS, core_patterns, patterns_for_entry
 from .skill import FocusChoice, PatternSkill, choose_focus, rate_patterns
 from .state import CoachState
 from .stats import is_cold, is_cold_clean, newest_first
@@ -65,6 +68,7 @@ class Evaluation:
     focus: FocusDecision
     choice: FocusChoice
     skills: dict[str, PatternSkill]
+    gains: dict[str, float] = field(default_factory=dict)  # expected-readiness gain per pattern
 
 
 def _fmt_band(band: list[int]) -> str:
@@ -89,10 +93,12 @@ def evaluate_band(state: CoachState, live: list[dict], skills: dict[str, Pattern
         return BandDecision("raise", new_band=nb, **base, message=(
             f"Raised to {_fmt_band(nb)} · {passing}/{core} patterns ≥ {state.band[1]}, "
             f"none more than {cfg.raise_max_gap} below"))
-    if len(cold) >= cfg.band_min_samples and clean / len(window) < cfg.lower_rate:
+    median = statistics.median(skills[p].rating for p in core_keys)
+    if len(cold) >= cfg.band_min_samples and median < state.band[0] - cfg.lower_margin:
         nb = [state.band[0] - cfg.band_step, state.band[1] - cfg.band_step]
         return BandDecision("lower", new_band=nb, **base, message=(
-            f"Lowered to {_fmt_band(nb)} · {clean}/{len(window)} cold-clean (< {cfg.lower_rate:.0%})"))
+            f"Lowered to {_fmt_band(nb)} · median pattern rating {round(median)} is more than "
+            f"{cfg.lower_margin} below {state.band[0]}"))
     if ready:
         return BandDecision("hold", **base, message=(
             f"Holding {_fmt_band(state.band)} · {passing}/{core} patterns passing · "
@@ -100,6 +106,21 @@ def evaluate_band(state: CoachState, live: list[dict], skills: dict[str, Pattern
     return BandDecision("hold", **base, message=(
         f"Holding {_fmt_band(state.band)} · {passing}/{core} patterns passing "
         f"(need {need}, none > {cfg.raise_max_gap} below) · next: {next_label}"))
+
+
+def _block_done(state: CoachState, entries: list[dict], today: date,
+                patterns_of: Callable[[dict], list[str]] | None, cfg: DecisionConfig) -> str | None:
+    """Why the current focus block is over (attempts or days), or None while it's running."""
+    if not state.focus:
+        return None
+    pats = patterns_of or patterns_for_entry
+    n = sum(1 for e in entries if e["ts"] >= state.focus_since_ts and state.focus in pats(e))
+    if n >= cfg.focus_block_attempts:
+        return f"{n} attempts on it in this block"
+    started = datetime.fromtimestamp(state.focus_since_ts / 1000).date() if state.focus_since_ts else None
+    if started and (today - started).days >= cfg.focus_block_days:
+        return f"{(today - started).days} days on it"
+    return None
 
 
 def evaluate(state: CoachState, entries: list[dict], baseline_ts: int, today: date,
@@ -117,7 +138,8 @@ def evaluate(state: CoachState, entries: list[dict], baseline_ts: int, today: da
     live = [e for e in entries if e["ts"] >= baseline_ts]
     skills = rate_patterns(entries, baseline_ts, state.band, today, kcfg, freq, estimated, patterns_of, missing)
     gains = gains_of(skills) if gains_of else None
-    choice = choose_focus(skills, state.focus, core_patterns(state.band), freq, gains)
+    choice = choose_focus(skills, state.focus, core_patterns(state.band), freq, gains,
+                          block_done=_block_done(state, entries, today, patterns_of, cfg))
     s = skills[choice.chosen]
     bar = state.band[1]
     label = PATTERNS.get(choice.chosen, choice.chosen)
@@ -134,7 +156,7 @@ def evaluate(state: CoachState, entries: list[dict], baseline_ts: int, today: da
         focus.message = f"Focus → {focus.message} ({choice.why})"
     next_label = f"{label} {round(s.rating)}"
     band = evaluate_band(state, live, skills, next_label, cfg, scfg)
-    return Evaluation(band, focus, choice, skills)
+    return Evaluation(band, focus, choice, skills, gains or {})
 
 
 def apply(state: CoachState, ev: Evaluation, now_ts: int) -> CoachState:

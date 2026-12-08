@@ -189,10 +189,12 @@ class FocusChoice:
 
 def choose_focus(skills: dict[str, PatternSkill], current: str | None,
                  core: list[str] = CORE_PATTERNS, freq: Freq | None = None,
-                 gains: dict[str, float] | None = None) -> FocusChoice:
+                 gains: dict[str, float] | None = None, block_done: str | None = None) -> FocusChoice:
     """Sticky focus selection over `core` (patterns.core_patterns(band)).
 
-    - current focus is a core pattern that isn't passing → keep it (upskill until passing)
+    - current focus is a core pattern that isn't passing → keep it, unless `block_done` (the
+      focus block hit its attempt/day limit, decisions._block_done): then rotate to the best OTHER
+      pattern so one hard-to-serve pattern can't hold the focus forever
     - else, with `gains` (expected.py: how much practising a pattern would raise your expected
       clean rate on recent big-tech questions) → the non-passing core pattern with the largest gain
     - without gains (no big-tech data / classification yet) → the highest priority
@@ -200,12 +202,12 @@ def choose_focus(skills: dict[str, PatternSkill], current: str | None,
     - every core pattern passing → keep current (the band raise handles moving forward)
     """
     cur = current if current in core else None
-    if cur and not skills[cur].passing:
+    if cur and not skills[cur].passing and not block_done:
         s = skills[cur]
         fail = f", {s.fail_rate:.0%} not clean" if s.fail_rate is not None else ""
         return FocusChoice(cur, cur, False,
                            f"stays the focus until it passes · {s.attempts} attempts{fail}")
-    cands = [skills[p] for p in core if not skills[p].passing]
+    cands = [skills[p] for p in core if not skills[p].passing and not (block_done and p == cur)]
     if not cands:
         keep = cur or core[0]
         return FocusChoice(keep, current or "", False, "every core pattern is passing")
@@ -220,4 +222,6 @@ def choose_focus(skills: dict[str, PatternSkill], current: str | None,
                f"{interview_weight(best.pattern, freq):.1f} interview weight")
     if cur and skills[cur].passing:
         why = f"{PATTERNS[cur]} is now passing; next: " + why
+    elif cur and block_done:
+        why = f"{PATTERNS[cur]} block done ({block_done}); next: " + why
     return FocusChoice(best.pattern, current or "", best.pattern != current, why)

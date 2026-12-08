@@ -268,6 +268,12 @@ class Coach:
             gains_of=lambda skills: expected.gains(problems, {p: s.rating for p, s in skills.items()},
                                                    covered, cov.key))
 
+    @staticmethod
+    def _fallback_patterns(state: CoachState, ev: decisions.Evaluation) -> list[str]:
+        """Non-passing core patterns other than the focus, best first (gain, else priority)."""
+        cands = [p for p in core_patterns(state.band) if p != state.focus and not ev.skills[p].passing]
+        return sorted(cands, key=lambda p: (-ev.gains.get(p, 0.0), -ev.skills[p].priority, p))
+
     def _readiness_problems(self) -> list[expected.Problem]:
         """Hot big-tech problems rated (zerotrac or estimated) in the goal range, with their primary
         pattern (classification, else LeetCode tags). Rebuilt when any input file changes."""
@@ -491,7 +497,8 @@ class Coach:
                                       f"{len(current['items'])} logged)")
             due = queue.due_items(self._queue(log), self.today())
             rng = random.Random(seed if seed is not None else self.now_ms())
-            skills = self._evaluate(log, state).skills
+            ev = self._evaluate(log, state)
+            skills = ev.skills
             cov = self._coverage(log)
             fs = skills.get(state.focus)
             out = batch_mod.generate_batch(state, log["entries"], self.index, due, rng,
@@ -503,6 +510,7 @@ class Coach:
                                            premium={s for s, q in self._catalog().items() if q.get("paid")},
                                            classes=self._classes(),
                                            focus_subs=coverage.focus_targets(cov, state.focus),
+                                           focus_fallback=self._fallback_patterns(state, ev),
                                            maintenance=coverage.maintenance_patterns(
                                                cov, [p for p in core_patterns(state.band)
                                                      if skills.get(p) and skills[p].passing], self.today()))

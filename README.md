@@ -79,7 +79,15 @@ pattern you haven't touched in 3 weeks gets a maintenance problem. Progress show
 
 **One number for readiness:** Today shows ≈ how many recent big-tech questions rated 1600–2000 you'd solve clean.
 It's computed from your pattern ratings and coverage, weighted by how often and how recently each question was
-asked. When a focus pattern passes, the next focus is the one whose practice would raise that number most. Premium-only problems are served (`BatchConfig.serve_premium`).
+asked. When a focus pattern passes, or after 10 attempts / 7 days on it, the next focus is the one whose practice
+would raise that number most.
+
+**The band only drops when your pattern ratings say so** (median more than 50 below the band). Missing problems at
+your edge is expected and never lowers it.
+
+**Does it work?** `tools/simulate.py` runs a synthetic learner for 120 days. Its real readiness ends highest with the
+coach (28.3%), vs random hot problems (26.5%), a fixed topic list (25.9%) and an oracle that knows its true level
+(25.5%). Details and caveats are in ARCHITECTURE.md. Premium-only problems are served (`BatchConfig.serve_premium`).
 
 Open the URL: **Today** → *Start today's batch* → solve → **Log** → **Progress**.
 
@@ -125,6 +133,7 @@ All milestones so far are built:
 18. subpattern taxonomy + CLI classification drive ratings and focus picks
 19. time-aware scoring + subpattern coverage gate passing; maintenance slot
 20. expected readiness (% of big-tech questions you'd clean-solve) drives focus
+21. simulation; rating-based band lowering; focus blocks
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.

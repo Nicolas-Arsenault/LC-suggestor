@@ -146,6 +146,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                    heat: Heat | None = None, freq: dict[str, float] | None = None,
                    premium: set[str] | None = None, classes: Classes | None = None,
                    focus_subs: list[str] | None = None, maintenance: list[str] | None = None,
+                   focus_fallback: list[str] | None = None,
                    cfg: BatchConfig = BATCH, kcfg: SkillConfig = SKILL, hcfg: HeatConfig = HEAT) -> Batch:
     """Compose one batch. Raises nothing for thin data: it returns fewer items plus a note.
 
@@ -159,7 +160,8 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     ones. `premium` = premium-only slugs, skipped unless BatchConfig.serve_premium.
 
     Subpatterns (coverage.py): focus slot i aims at focus_subs[i] (uncovered key subpatterns first),
-    falling back to any focus-pattern problem. `maintenance` (passing patterns untouched for a while):
+    falling back to any focus-pattern problem. Slots the focus pattern can't fill go to the
+    `focus_fallback` patterns (next-best by gain) in the band, and only then to random problems. `maintenance` (passing patterns untouched for a while):
     the first one gets one tail slot (a problem of that pattern in the band).
 
     Big-tech heat (heat.py, optional): every focus and tail draw is weighted × heat.boost(slug), so
@@ -243,6 +245,12 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
             chosen.append((c, "focus"))
         focus_tagged += min(len(picked), remaining)
         remaining -= min(len(picked), remaining)
+    # not enough focus-pattern problems: the next-best patterns (by gain) before anything random
+    for p2 in focus_fallback or []:
+        if not remaining:
+            break
+        cands = [c for c in band_pool if p2 in (patterns_of(c["slug"], tags, classes) or set())]
+        remaining -= edge_first(cands, low, high, remaining, "focus", hot)
     if remaining:
         remaining -= edge_first(focus_pool, f_lo, f_hi, remaining, "focus", hot)
         notes.append(f"not enough problems tagged with the focus pattern in {f_lo}–{f_hi}: some focus "
