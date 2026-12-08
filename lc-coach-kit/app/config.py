@@ -142,14 +142,21 @@ class DecisionConfig:
        are passing for the current band, NO core pattern is more than raise_max_gap below the bar,
        and there are >= band_min_samples live cold entries since the last band change
        (user decision 2026-12-08, was "all core patterns passing").
-    LOWER (−band_step): rule C — with >= band_min_samples live cold entries since the last band
-       change, the trailing-12 cold-clean rate is < lower_rate. Live data only, so the
-       failure-biased history can't push the band down.
+    LOWER (−band_step): with >= band_min_samples live cold entries since the last band change,
+       the MEDIAN core-pattern rating is more than lower_margin below the band's low end
+       (user decision 2026-12-08, replacing rule C "trailing-12 cold-clean < 35%": the coach serves
+       problems you clean-solve ~36–50% of the time on purpose, so rule C fired constantly; in
+       simulation it dropped the band 1600 → 1100 and kept it there, tools/simulate.py).
+    FOCUS BLOCK (user decision 2026-12-08): the focus switches when it passes OR after
+       focus_block_attempts attempts / focus_block_days days on it, to the next-best pattern
+       (in simulation a sticky focus on a pattern with no servable problems lasted 106 days).
     Rule A (graduation) and the 8-of-12 raise rule were removed by the user's redesign.
     """
 
     band_min_samples: int = 10
-    lower_rate: float = 0.35
+    lower_margin: int = 50
+    focus_block_attempts: int = 10
+    focus_block_days: int = 7
     band_step: int = 100
     raise_pass_share: float = 0.85   # share of core patterns that must be passing
     raise_max_gap: int = 100         # and no core pattern more than this below the bar

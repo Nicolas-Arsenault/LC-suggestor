@@ -163,8 +163,18 @@ pattern its topics map to (`Mock` is not a pattern).
   the climb, but no weak spot can hide either: an untested pattern sits 150 below the bar, so it has to be tried.
   - The second condition stops the same old data from raising the band twice in a row: each band is earned
     with fresh attempts. After a raise the bar moves up, so most patterns fall below it again: the loop is continuous.
-- **Lower (−100):** rule C, unchanged: ≥ 10 live cold entries since the last band change and the trailing-12
-  cold-clean rate < 35%. Live only, so the failure-biased history can't push the band down.
+- **Lower (−100):** ≥ 10 live cold entries since the last band change, and the **median core-pattern rating is more
+  than 50 below the band's low end**.
+  - This replaced rule C (trailing-12 cold-clean < 35%) on 2026-12-08, by user decision after the simulation.
+  - Rule C was wrong for this coach: it serves problems you clean-solve ~36–50% of the time on purpose, so rule C
+    fired constantly. In simulation it dropped the band from 1600 to 1100 and kept it there for 105 of 120 days.
+  - Ratings already account for difficulty, so practising at your edge never lowers the band.
+- **Focus blocks** (user decision 2026-12-08): the focus switches when it passes, **or** after 10 attempts on it
+  or 7 days in the block (`DecisionConfig.focus_block_*`). It then goes to the best *other* pattern.
+  - In simulation, a sticky focus on a pattern with almost no problems at its rating (linked list) held the focus
+    for 106 of 120 days without the pattern ever being practised.
+  - Batch focus slots the focus pattern can't fill go to the next-best patterns (`focus_fallback`, by gain)
+    before any random problem.
 - **Hold:** otherwise. Message: `Holding 1600–1750 · 4/19 patterns passing · next: Greedy / exchange 1596`.
 - **Focus:** `hold` while the focus isn't passing; `switch` (with the reason) when it passes.
 - **One band change per evaluation;** the band window restarts on a change.
@@ -447,7 +457,34 @@ This turns that goal into one number, and focus picks the pattern that raises it
   - The focus line says "raises your expected clean rate on recent big-tech questions the most (+N points)".
 - **Config:** `ExpectedConfig` (`low` 1600, `high` 2000, `uncovered_factor` 0.7, `step` 100).
 
-## LeetCode catalog (`catalog.py`)
+## Simulation (`tools/simulate.py`) — does it work?
+`.venv/bin/python tools/simulate.py [days] [seeds]` needs the real data files.
+- **Setup:** a synthetic learner with a **hidden** skill per subpattern (start 1500 ± 80) solves 6 problems a day.
+  - Estimated problems have a true rating = estimate + N(0, 130), the measured error. The coach only sees the
+    estimate.
+  - Problems not yet classified get a subpattern drawn from their tag pattern.
+- **Learner model (assumptions):**
+  - P(clean) = E(θ, R).
+  - Learning per attempt peaks at R ≈ θ + 50.
+  - 30% of the learning transfers within the pattern.
+  - A subpattern untouched for 14 days decays by 0.5 per day.
+- **Metric:** TRUE readiness = heat-weighted E(θ, R_true) over hot problems rated 1600–2000.
+- **Results (120 days, 5 seeds, 2026-12-08):**
+  | Strategy | Start | Day 30 | Day 60 | Day 90 | Day 120 |
+  |---|---|---|---|---|---|
+  | coach, before the fixes above | 20.8% | 23.3% | 24.8% | 25.9% | 26.5% |
+  | **coach, after** | 20.1% | 22.8% | 25.8% | 27.7% | **28.3%** |
+  | random hot problems (by heat) | 20.1% | 21.8% | 23.4% | 24.9% | 26.5% |
+  | random hot at your TRUE level (oracle) | 20.1% | 23.3% | 26.6% | 26.7% | 25.5% |
+  | fixed topic list (25 per pattern) | 20.1% | 21.8% | 22.5% | 23.4% | 25.9% |
+  - Before the fixes, the coach *lost* to random hot problems.
+  - After them, it ends best: +8.2 points vs +6.4 for random hot problems.
+  - The oracle starts faster because it knows your true level from day 1. It then stalls, because it ignores
+    coverage and lets patterns decay.
+- **Limits:**
+  - The learner model is made up. Only the ordering of the strategies is meaningful, not the absolute numbers.
+  - The coach serves problems ~+106 above the true level at the start. Its pattern ratings start at the band
+    floor and only learn the real level from your results.
 - **What:** LeetCode's problem-list GraphQL query (`questionList`, 100 per page, 1 request/second, ~42 requests).
   It returns slug, title, number, difficulty, acceptance rate, premium flag and topic tags for every public
   problem (4,138 on 2026-12-08). Same endpoint, User-Agent and privacy rules as `tags.py`.

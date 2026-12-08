@@ -91,12 +91,16 @@ def test_update_and_delete(client, paths):
     assert client.put("/api/entries/nope", json={"note": "x"}).status_code == 404
 
 
-def test_logging_ten_misses_lowers_band_and_persists_state(client, paths):
-    for i in range(10):
-        client.post("/api/entries", json={"name": f"Problem {120 + i}", "solved": False,
-                                          "reason": "pattern", "topics": ["Greedy"]})
+def test_logging_misses_everywhere_lowers_band_and_persists_state(client, paths):
+    from app.patterns import TOPIC_TO_PATTERN, core_patterns
+    topic = {}
+    for t, p in TOPIC_TO_PATTERN.items():
+        topic.setdefault(p, t)
+    for i, p in enumerate(core_patterns([1600, 1750]) * 2):
+        client.post("/api/entries", json={"name": f"Problem {120 + i}", "solved": False, "rating": 1300,
+                                          "reason": "pattern", "topics": [topic[p]]})
     t = client.get("/api/today").json()
-    assert t["band"] == [1500, 1650]
+    assert t["band"][0] < 1600                           # one step per 10 fresh attempts, while still below
     raw = json.loads(paths.coach_log.read_text())
     assert raw["app_state"]["band_history"][0]["why"].startswith("Lowered to 1500–1650")
     assert "pattern_status" not in raw["app_state"]
