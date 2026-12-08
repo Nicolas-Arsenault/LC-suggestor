@@ -1,0 +1,235 @@
+"""Batch generation (batch_prompt.md): band → interview-class filter → ~70% focus + ~30% mixed
+tail → due re-solves → no repeats → output WITHOUT topic labels (cold).
+
+Pure: everything (state, entries, ratings, tags, rng) is passed in; the API layer persists the
+returned `served` slots into CoachState so decisions can tell unlabeled (tail) encounters apart.
+
+Pattern knowledge: zerotrac has no tags. If `tags` (data/tags_cache.json: slug → LeetCode topic
+tag slugs, milestone 9) knows a problem, it's used to (a) find focus problems, (b) DROP exotic
+topics, (c) weight the tail by asked-topic frequency. Problems with no cached tags are "unknown":
+they can fill any slot, and an optional `focus_picker` (the Claude CLI, milestone 7) may choose
+focus problems among them. Without tags or picker, focus slots fall back to edge-biased random
+in-band problems and the batch reports `focus_tagged < focus_slots` honestly.
+"""
+
+from __future__ import annotations
+
+import random
+import re
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .config import BATCH, BatchConfig
+from .patterns import PATTERN_FREQUENCY, RatingsIndex, normalize_slug
+from .queue import QueueItem
+from .state import CoachState
+
+# LeetCode topic-tag slug → our pattern key (for cached GraphQL tags).
+TAG_TO_PATTERN = {
+    "array": "arrays_hashing", "hash-table": "arrays_hashing", "string": "arrays_hashing",
+    "sorting": "arrays_hashing", "counting": "arrays_hashing", "matrix": "arrays_hashing",
+    "simulation": "arrays_hashing",
+    "two-pointers": "two_pointers", "sliding-window": "sliding_window",
+    "prefix-sum": "prefix_difference_array", "binary-search": "binary_search_on_answer",
+    "stack": "stack_monotonic", "monotonic-stack": "stack_monotonic", "monotonic-queue": "stack_monotonic",
+    "heap-priority-queue": "heap", "line-sweep": "intervals_sweep", "linked-list": "linked_list",
+    "tree": "tree_dfs", "binary-tree": "tree_dfs", "binary-search-tree": "tree_dfs", "trie": "tries",
+    "graph": "graph_bfs_dfs", "depth-first-search": "graph_bfs_dfs", "breadth-first-search": "graph_bfs_dfs",
+    "shortest-path": "graph_bfs_dfs", "union-find": "union_find", "topological-sort": "topo_sort",
+    "backtracking": "backtracking", "dynamic-programming": "dp_general", "memoization": "dp_general",
+    "bitmask": "dp_bitmask", "greedy": "greedy_exchange", "bit-manipulation": "bit_manipulation",
+    "design": "design_lld",
+}
+# interview_class_filter.md DROP: exotic topics (~1% each) and non-algorithm categories.
+DROP_TAGS = frozenset({
+    "game-theory", "brainteaser", "probability-and-statistics", "number-theory", "combinatorics",
+    "geometry", "reservoir-sampling", "rejection-sampling", "database", "shell", "concurrency",
+})
+# Title fallback for untagged problems: only unambiguous markers (titles like "Grid Game" are KEEP).
+DROP_TITLE = re.compile(r"\b(nim|probability)\b", re.IGNORECASE)
+# KEEP-OVERRIDE classics (beat every DROP rule).
+KEEP_OVERRIDE = frozenset({
+    "gas-station", "candy", "trapping-rain-water", "jump-game", "majority-element", "single-number",
+    "first-missing-positive", "find-the-duplicate-number", "product-of-array-except-self",
+})
+
+REPORT_REMINDER = (
+    "Before coding: 2-min model-read (restate on a 2-element example) + complexity check. "
+    "Before submitting: trace the code on n=1, a degenerate case, and an adversarial case. "
+    "Report: complexity, rules/invariants, output, intuition, outcome, fail tag."
+)
+
+Tags = dict[str, list[str]]
+FocusPicker = Callable[[list[dict], str, int], list[str]]  # (candidates, focus, k) → slugs
+
+
+@dataclass
+class BatchItem:
+    slug: str
+    title: str
+    rating: int | None
+    url: str
+    resolve: bool = False
+
+    def public(self) -> dict:
+        """What the UI may show: title · rating · link (+ re-solve marker). Never a topic."""
+        return {"slug": self.slug, "title": self.title, "rating": self.rating,
+                "url": self.url, "resolve": self.resolve}
+
+
+@dataclass
+class Batch:
+    items: list[BatchItem]
+    served: dict[str, str]                 # slug → focus | tail | resolve (server-side only)
+    focus: str
+    focus_slots: int
+    focus_tagged: int                      # focus slots confirmed by tags or the picker
+    notes: list[str] = field(default_factory=list)
+    reminder: str = REPORT_REMINDER
+
+
+def patterns_of(slug: str, tags: Tags) -> set[str] | None:
+    """Pattern keys for a problem from cached tags; None when the problem isn't cached."""
+    if slug not in tags:
+        return None
+    return {TAG_TO_PATTERN[t] for t in tags[slug] if t in TAG_TO_PATTERN}
+
+
+def is_interview_class(slug: str, title: str, tags: Tags) -> bool:
+    """interview_class_filter.md: default KEEP; DROP exotic tags; KEEP-OVERRIDE classics win.
+
+    Limitation: "contest-specific one-off" can't be detected offline; the CLI picker (M7) is
+    given the full rubric for focus picks.
+    """
+    if slug in KEEP_OVERRIDE:
+        return True
+    if slug in tags and DROP_TAGS & set(tags[slug]):
+        return False
+    return not DROP_TITLE.search(title)
+
+
+def excluded_slugs(entries: list[dict], state: CoachState, coach: dict | None,
+                   index: RatingsIndex | None) -> set[str]:
+    """No repeats ever: every attempted problem, every problem already served, and the coach
+    log's `problems` + `still_open_proposed`."""
+    out = {normalize_slug(e["name"], e["url"], index)[0] for e in entries}
+    out |= set(state.served)
+    for key in ("problems", "still_open_proposed"):
+        out |= {p["slug"] for p in (coach or {}).get(key, []) if p.get("slug")}
+    return out
+
+
+def _window(cands: list[dict], lo: int, hi: int) -> list[dict]:
+    return [c for c in cands if lo <= c["rating"] <= hi]
+
+
+def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
+                   due: list[QueueItem], rng: random.Random, tags: Tags | None = None,
+                   coach: dict | None = None, focus_picker: FocusPicker | None = None,
+                   cfg: BatchConfig = BATCH) -> Batch:
+    """Compose one batch. Raises nothing for thin data: it returns fewer items plus a note.
+
+    Order of the returned items: due re-solves first (most overdue), then new problems in a
+    shuffled order (so focus vs tail position doesn't leak which is which).
+    """
+    tags = tags or {}
+    notes: list[str] = []
+    excluded = excluded_slugs(entries, state, coach, index)
+    low, high = state.band
+    off = state.focus_rating_offset
+
+    pool = [x for x in index.by_slug.values()
+            if x["slug"] not in excluded and is_interview_class(x["slug"], x["title"], tags)]
+    band_pool = [x for x in pool if low <= x["rating"] <= high]
+    focus_pool = [x for x in pool if low + off <= x["rating"] <= high + off]
+
+    n_focus = round(cfg.size * cfg.focus_share)
+    n_tail = cfg.size - n_focus
+    taken: set[str] = set()
+    chosen: list[tuple[dict, str]] = []  # (problem, slot)
+
+    def draw(cands: list[dict], k: int, slot: str, weight=None) -> int:
+        got = 0
+        avail = [c for c in cands if c["slug"] not in taken]
+        while got < k and avail:
+            pick = rng.choices(avail, weights=[weight(c) for c in avail])[0] if weight else rng.choice(avail)
+            avail.remove(pick)
+            taken.add(pick["slug"])
+            chosen.append((pick, slot))
+            got += 1
+        return got
+
+    def edge_first(cands: list[dict], lo: int, hi: int, k: int, slot: str, weight=None) -> int:
+        """Draw k: each pick comes from the edge window with prob edge_bias, else full range."""
+        got = 0
+        for _ in range(k):
+            edge = _window(cands, hi - cfg.edge_width, hi)
+            src = edge if (edge and rng.random() < cfg.edge_bias) else cands
+            if draw(src, 1, slot, weight) == 0 and draw(cands, 1, slot, weight) == 0:
+                break
+            got += 1
+        return got
+
+    # --- focus slots ---
+    focus = state.focus
+    tagged_focus = [c for c in focus_pool if focus in (patterns_of(c["slug"], tags) or set())]
+    focus_tagged = 0
+    # probe slot(s): very top of the (focus) band, readiness check
+    probe_src = tagged_focus or focus_pool
+    got = draw(_window(probe_src, high + off - cfg.probe_width, high + off), min(cfg.probes, n_focus), "focus")
+    if tagged_focus:
+        focus_tagged += got
+    remaining = n_focus - got
+    k = edge_first(tagged_focus, low + off, high + off, remaining, "focus")
+    focus_tagged += k
+    remaining -= k
+    if remaining and focus_picker:
+        unknown = [c for c in focus_pool if patterns_of(c["slug"], tags) is None and c["slug"] not in taken]
+        sample = rng.sample(unknown, min(len(unknown), 40))
+        try:
+            picked = [s for s in focus_picker(sample, focus, remaining) if s in {c["slug"] for c in sample}]
+        except Exception as exc:  # picker is best-effort (CLI may be missing/slow)
+            picked = []
+            notes.append(f"focus picker unavailable: {exc}")
+        for s in picked[:remaining]:
+            c = index.by_slug[s]
+            taken.add(s)
+            chosen.append((c, "focus"))
+        focus_tagged += min(len(picked), remaining)
+        remaining -= min(len(picked), remaining)
+    if remaining:
+        remaining -= edge_first(focus_pool, low + off, high + off, remaining, "focus")
+        notes.append("not enough tagged focus problems — some focus slots are untagged in-band picks "
+                     "(fetch topic tags to improve)")
+
+    # --- mixed tail: full spectrum, weighted toward asked-topic frequency when tags are known ---
+    def tail_weight(c: dict) -> float:
+        pats = patterns_of(c["slug"], tags)
+        if not pats:
+            return 5.0  # unknown → neutral weight
+        return 1.0 + max(PATTERN_FREQUENCY.get(p, 0) for p in pats)
+
+    edge_first(band_pool, low, high, n_tail + remaining, "tail", tail_weight)
+
+    if len(chosen) < cfg.size:
+        notes.append(f"only {len(chosen)} new problems available in {low}–{high}")
+
+    rng.shuffle(chosen)
+    items = [BatchItem(i.slug, i.name, i.rating, i.url, resolve=True) for i in due[: cfg.max_resolves]]
+    items += [BatchItem(c["slug"], c["title"], round(c["rating"]),
+                        f"https://leetcode.com/problems/{c['slug']}/") for c, _ in chosen]
+    served = {i.slug: "resolve" for i in items if i.resolve}
+    served.update({c["slug"]: slot for c, slot in chosen})
+    return Batch(items, served, focus, n_focus, focus_tagged, notes)
+
+
+def record_served(state: CoachState, batch: Batch) -> CoachState:
+    """Merge a batch's slots into state.served WITHOUT overwriting existing slots.
+
+    A problem first served in the tail keeps "tail" even when it later returns as a re-solve —
+    otherwise the original cold attempt would lose its unlabeled-encounter credit (rule A).
+    Mutates and returns `state`.
+    """
+    for slug, slot in batch.served.items():
+        state.served.setdefault(slug, slot)
+    return state

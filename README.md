@@ -41,6 +41,7 @@ There is no CD step: this is a local app with no deploy target.
 | 2. Stats (`app/stats.py`) | done |
 | 3. Decisions (`app/decisions.py`, `app/state.py`) | done |
 | 4. Re-solve queue (`app/queue.py`) | done |
-| 5. Batch · 6. API+UI · 7. CLI · 8. Debrief · 9. Tags · 10. Readiness | pending |
+| 5. Batch generation (`app/batch.py`) | done |
+| 6. API+UI · 7. CLI · 8. Debrief · 9. Tags · 10. Readiness | pending |
 
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).
