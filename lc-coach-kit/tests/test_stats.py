@@ -187,3 +187,17 @@ def test_failures_only_history_does_not_drag_rates():
 def test_baseline_must_be_int_ms(bad):
     with pytest.raises(store.StoreError, match="statsSinceTs"):
         store.validate_log(_log_with([e(0)], since=bad))
+
+
+def test_momentum_streak_and_week():
+    from datetime import date
+    from app.stats import momentum
+    today = date(2026, 12, 20)
+    days = ["2026-12-20", "2026-12-19", "2026-12-18", "2026-12-16", "2026-12-10"]
+    entries = [make_entry(id=f"m{i}", date=d, solved=(i % 2 == 0)) for i, d in enumerate(days)]
+    m = momentum(entries, today)
+    assert (m.streak_days, m.week_total, m.week_clean, m.logged_today) == (3, 4, 2, True)
+    # nothing yet today: yesterday's streak still shows
+    m2 = momentum(entries[1:], today)
+    assert (m2.streak_days, m2.logged_today) == (2, False)
+    assert momentum([], today).streak_days == 0

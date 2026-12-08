@@ -190,3 +190,27 @@ def topic_clean_rates(entries: list[dict]) -> dict[str, RateResult]:
             acc[t][0] += is_cold_clean(e)
             acc[t][1] += 1
     return {t: RateResult(c, n) for t, (c, n) in acc.items()}
+
+
+@dataclass
+class Momentum:
+    streak_days: int      # consecutive days with >= 1 logged attempt, ending today (or yesterday)
+    week_total: int       # attempts in the last 7 days (incl. today)
+    week_clean: int       # clean attempts in the last 7 days
+    logged_today: bool
+
+
+def momentum(entries: list[dict], today: date) -> Momentum:
+    """Motivation numbers for Today (any kind, history included — showing up is what counts).
+
+    The streak survives until the end of the day: if nothing is logged today yet, it counts back
+    from yesterday, so the morning screen still shows yesterday's streak.
+    """
+    days = {entry_date(e) for e in entries}
+    start = today if today in days else today - timedelta(days=1)
+    streak, d = 0, start
+    while d in days:
+        streak += 1
+        d -= timedelta(days=1)
+    week = [e for e in entries if 0 <= (today - entry_date(e)).days < 7]
+    return Momentum(streak, len(week), sum(is_clean(e) for e in week), today in days)

@@ -39,6 +39,53 @@ const localDate = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const pct = (x) => (x === null || x === undefined ? "—" : `${Math.round(x * 100)}%`);
 
+// ---------- motivation ----------
+// Short coaching lines (original), one per day — same line all day, a new one tomorrow.
+const MANTRAS = [
+  "Recognition beats memorization. Name the pattern before you code.",
+  "A clean cold solve is worth three with hints.",
+  "Slow is smooth, smooth is fast. Trace before you submit.",
+  "Every miss you log is a re-solve you'll nail later.",
+  "The interview rewards the boring, correct solution first.",
+  "Say the invariant out loud. If you can't, you're not ready to code.",
+  "Small batches, every day. Consistency compounds.",
+  "Hard problems are just easy problems you haven't recognized yet.",
+  "Edge cases are where offers are won.",
+  "You don't rise to the interview; you fall to your practice.",
+  "Read the constraints. They tell you the complexity they want.",
+  "Today's weak pattern is next month's strength.",
+  "One focused hour beats a distracted afternoon.",
+  "Struggle for 25 minutes, then learn. Both halves matter.",
+];
+const CLEAN_CHEERS = ["Clean solve. That's the one that counts.", "Cold and clean. Pattern recognized.",
+                      "No hints, no wrong submits. Interview-grade.", "That's how it's done.",
+                      "Clean. Your rating just moved the right way."];
+const MISS_CHEERS = ["Logged. The re-solve will lock it in.", "Misses are data. This one's scheduled.",
+                     "Good log. You'll see it again when it counts."];
+const pickBy = (list, n) => list[((n % list.length) + list.length) % list.length];
+const dayNumber = () => Math.floor(Date.now() / 86400000);
+
+function momentumPills(m) {
+  if (!m) return null;
+  const pills = [];
+  if (m.streak_days >= 2) pills.push(h("span", { class: "pill hot", title: "consecutive days with a logged attempt" }, `🔥 ${m.streak_days}-day streak`));
+  else if (m.streak_days === 1) pills.push(h("span", { class: "pill" }, m.logged_today ? "Day 1 — keep it going" : "Log today to keep your streak"));
+  else pills.push(h("span", { class: "pill" }, "Log a solve to start a streak"));
+  if (m.week_total) pills.push(h("span", { class: "pill" }, `${m.week_total} this week · ${m.week_clean} clean`));
+  return h("div", { class: "momentum" }, pills);
+}
+
+function focusProgress(rating, bar) {
+  if (rating === null || rating === undefined) return null;
+  const span = 300;  // the bar sits at 100%; 300 points below it is empty
+  const pctFill = Math.max(4, Math.min(100, ((rating - (bar - span)) / span) * 100));
+  const togo = bar - rating;
+  return h("div", {},
+    h("div", { class: "progress", role: "progressbar", "aria-valuenow": rating, "aria-valuemax": bar },
+      h("span", { style: `width:${pctFill}%` })),
+    h("div", { class: "muted small" }, togo > 0 ? `${togo} points to pass` : "At the bar — keep it there"));
+}
+
 // ---------- Today ----------
 async function showToday() {
   const t = await api("/api/today");
@@ -48,13 +95,16 @@ async function showToday() {
     catch (err) { view.append(errorBox(err)); e.target.disabled = false; }
   } }, "Start today's batch");
   render(
+    momentumPills(t.momentum),
     h("h1", {}, "Band"),
     h("p", { class: "big" }, fmtBand(t.band)),
     h("p", { class: "line muted" }, t.band_message),
     h("h1", {}, "Focus"),
-    h("p", { class: "line" }, t.focus_label,
-      t.focus_rating !== null ? h("span", { class: "muted" }, ` · ${t.focus_rating} → ${t.focus_bar}`) : null,
-      h("br"), h("span", { class: "muted small" }, t.focus_why)),
+    h("div", { class: "line" },
+      h("div", {}, t.focus_label,
+        t.focus_rating !== null ? h("span", { class: "muted" }, ` · ${t.focus_rating} → ${t.focus_bar}`) : null),
+      focusProgress(t.focus_rating, t.focus_bar),
+      h("div", { class: "muted small" }, t.focus_why)),
     h("h1", {}, "Big-tech readiness"),
     h("p", { class: "line" }, `${t.readiness_met}/${t.readiness_total} criteria met`,
       h("a", { class: "link small", href: "#progress", style: "margin-left:10px" }, "details")),
@@ -64,6 +114,7 @@ async function showToday() {
     start,
     t.has_batch ? h("a", { class: "link secondary", href: "#batch" }, "Open current batch") : null,
     h("a", { class: "link secondary", href: "#log" }, "Log a solve"),
+    h("p", { class: "mantra" }, pickBy(MANTRAS, dayNumber())),
   );
 }
 
@@ -156,10 +207,17 @@ function entryForm(initial, onSave, saveLabel = "Save") {
 }
 
 function savedMessage(r) {
-  const msgs = [r.scheduled ? `Logged. Re-solve scheduled for ${r.scheduled}.` : "Clean — logged."];
-  if (r.band_action === "raise" || r.band_action === "lower") msgs.push(r.band_message);
-  if (r.focus_action === "switch") msgs.push(r.focus_message);
-  return h("div", { class: "notice" }, msgs.map((m) => h("div", {}, m)));
+  const clean = !r.scheduled;
+  const msgs = [];
+  if (r.band_action === "raise") msgs.push(`🎉 ${r.band_message}`);
+  else if (r.band_action === "lower") msgs.push(r.band_message);
+  if (r.focus_action === "switch") msgs.push(`🎯 ${r.focus_message}`);
+  const n = Math.floor(Math.random() * 1000);
+  const head = clean ? `✓ ${pickBy(CLEAN_CHEERS, n)}` : pickBy(MISS_CHEERS, n);
+  return h("div", { class: `notice${clean || r.band_action === "raise" ? " win" : ""}` },
+    h("div", { class: "head" }, head),
+    r.scheduled ? h("div", { class: "muted" }, `Re-solve scheduled for ${r.scheduled}.`) : null,
+    msgs.map((m) => h("div", {}, m)));
 }
 
 async function showLog() {
