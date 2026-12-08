@@ -48,6 +48,17 @@ PATTERNS: dict[str, str] = {
     "other": "Other",
 }
 
+# Approximate big-tech asked-topic frequency (%) per pattern, from interview_class_filter.md.
+# Only used to break ties in focus selection. Patterns the filter doesn't list get small values.
+PATTERN_FREQUENCY: dict[str, float] = {
+    "arrays_hashing": 53, "dp_general": 15, "intervals_sweep": 14, "graph_bfs_dfs": 12,
+    "binary_search_on_answer": 9, "greedy_exchange": 9, "tree_dfs": 9, "two_pointers": 9,
+    "stack_monotonic": 7, "heap": 6, "sliding_window": 6, "prefix_difference_array": 5,
+    "bit_manipulation": 5, "design_lld": 4, "union_find": 3, "backtracking": 3,
+    "linked_list": 3, "topo_sort": 2, "tries": 2, "dp_knapsack": 2, "dp_subsequence_LIS": 2,
+    "dp_interval": 1, "dp_bitmask": 1, "other": 0,
+}
+
 # Lower-cased free-text topic → pattern key. Covers all 22 topics in the seed log plus
 # common aliases. Anything not listed maps to "other" (see topic_to_pattern).
 TOPIC_TO_PATTERN: dict[str, str] = {
