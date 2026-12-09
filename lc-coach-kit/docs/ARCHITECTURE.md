@@ -18,7 +18,6 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/main.py` | FastAPI routes (thin) + static UI; `create_app(paths)`; `LC_DATA_DIR` env. |
 | `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries). |
 | `app/llm.py` | Claude Code CLI wrapper (`claude -p … --output-format json --json-schema`), bounded digest, free-text parsing, focus picker. |
-| `app/library.py` | User-confirmed, idempotent, atomic append of a reframe to `recognition_library.md`. |
 | `app/tags.py` | Automatic, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
 | `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
 | `app/catalog.py` | LeetCode problem list (difficulty, acceptance, premium, tags) in ~42 paged requests. |
@@ -307,27 +306,10 @@ status. Each screen has one primary action.
   - `GET /api/llm` reports availability.
 - **Cost note:** one call measured ~4–7s. The CLI's default model was used; `LC_CLAUDE_MODEL` overrides it.
 
-## Debrief (`llm.debrief`, `library.py`)
-- **`POST /api/debrief {problem, code, stuck}`:** the prompt contains, in order:
-  - `coaching_method.md` **verbatim**, as the build prompt requires
-  - `recognition_library.md`
-  - the bounded digest
-  - the attempt (inputs capped at 200/2,000/6,000 chars)
-- **Returned fields:** root cause, fix, a one-line signal→technique trigger, bucket
-  (reading/execution/complexity/recognition/knowledge), the matched library entry, and an optional new reframe.
-- **Bucket → `reason` mapping** (used by "log this"): reading→state, execution→bugs, complexity→slow,
-  recognition→pattern. **Decision:** knowledge→pattern, because the log schema has no knowledge tag and a
-  missing technique can't be recognized.
-- **`POST /api/reframe {text}`:** only called when the user clicks "Add to recognition library". It inserts
-  `- <text>` at the end of the `## Signal → reframe` section, keeping the blank line before the next heading.
-  - Duplicates are skipped. The file/section is created when missing.
-  - Text is normalized to a single line of 1–500 chars. Only a leading `- `/`* ` list marker is stripped, never
-    the `**` of bold text.
-  - The write is atomic and keeps file permissions.
-- **UI (Debrief tab):** the problem, where you got stuck, and the code, then **Get debrief**. The results show as
-  sections, with an optional "Add to recognition library" button and a "log this" link that pre-fills the Log form.
-- **Real check:** a debrief of a buggy Distribute Coins attempt took ~20s. It identified the state/invariant root
-  cause, matched the existing "flow toward the root" reframe and noticed the repeat miss from history.
+## Debrief (removed 2026-12-08)
+The paste-code debrief (`POST /api/debrief`, `POST /api/reframe`, `library.py`, the Debrief tab and the log digest
+it used) was removed at the user's request: "it's useless". The private `coaching_method.md` and
+`recognition_library.md` files in `data/` are untouched; nothing in the app reads them any more.
 
 ## Topic tags (`tags.py`)
 - **External call:** automatic (user decision 2026-12-08; it was opt-in before). `Coach.auto_fetch_tags()` starts
@@ -356,11 +338,34 @@ status. Each screen has one primary action.
 ## Big-tech heat (`heat.py`)
 **Why:** the user's goal is to be ready for what big tech asks *now* (user decision 2026-12-08: no single target
 company, the combined big-tech signal, recency-weighted). The static `PATTERN_FREQUENCY` table knew neither.
-- **Source:** the public GitHub repo `liquidslr/leetcode-company-wise-problems`. On 2026-12-08 it was the freshest of
-  the 3 candidates checked (last update 2026-10-20). It has 30-day / 3-month / 6-month / older windows.
-  - Files: `<Company>/<n>. <Window>.csv` with `Difficulty, Title, Frequency (0–100, relative within the file),
-    Acceptance Rate, Link, Topics`.
-  - **No license:** the data is downloaded for personal use into the git-ignored data dir and is never committed.
+- **Sources** (`HeatConfig.sources`, user decision 2026-12-08: blend two, to cut single-source risk):
+  - `liquidslr/leetcode-company-wise-problems`, last update 2026-10-20. Files `<Company>/<n>. <Window>.csv` with
+    `Difficulty, Title, Frequency (0–100, relative within the file), Acceptance Rate, Link, Topics`.
+  - `snehasishroy/leetcode-companywise-interview-questions`, data as of 2026-07-12 (commit 2026-08-15). Files
+    `<company>/<window>.csv` (lower-case) with `ID, URL, Title, Difficulty, Acceptance %, Frequency %`, and no
+    topics. 10 of its 80 big-tech lists don't exist (404, recorded in `missing`).
+  - Both have the same 30-day / 3-month / 6-month / older windows. One parser reads both layouts.
+  - **No license on either:** the data is downloaded for personal use into the git-ignored data dir and is never
+    committed.
+- **Blend**, per company + window: the weighted mean of the sources that *have that file*. A problem missing from
+  a file that exists counts as 0 there, so one source can't inflate a problem on its own. Difficulty and topics
+  come from the first source that has them (liquidslr).
+  - **Source weight:** 1, or `stale_weight` 0.5 when the source's as-of date (its latest commit, from one GitHub
+    API call) is more than `stale_gap_days` 90 days older than the newest source's. If that date can't be
+    read, the source counts as fresh. On 2026-12-08 both sources weigh 1: snehasishroy's commit is 67 days older.
+    (The age of its data, from 12 July, is 101 days, but the commit date is the only machine-readable date.)
+  - **Failure:** a source that fails to download, or has fewer than `min_problems`, is left out with a warning.
+    Only when every source fails does the refresh fail.
+  - **Effect, measured on 2026-12-08:** 3,027 problems (was 2,517), and pattern shares move by at most 1.4
+    points. 425 hot MEDIUM/HARD problems come only from snehasishroy and have no topics. They hold 0.8% of the
+    heat, and they get tags from the tag fetcher like any other problem.
+- **Rejected sources** (checked 2026-12-08):
+  - 1point3acres: its terms ban crawlers, AI agents and compiling question banks.
+  - InterviewDB: behind a Cloudflare bot challenge.
+  - GothamLoop's paid bank: its terms ban harvesting.
+  - LeetCode Discuss and live Premium company tags: LeetCode's terms ban scraping.
+  - A shared Google Sheet of company lists: last scraped 2025-01-18, all-time lists with no frequencies.
+  - Hugging Face "AskedBefore": its company mapping is inferred, not real asks.
 - **Companies** (`HeatConfig.companies`, equal weight): Google, Meta, Amazon, Microsoft, Apple, Uber, Bloomberg,
   LinkedIn, Airbnb, Netflix, ByteDance, TikTok, DoorDash, Stripe, Databricks, Snowflake, Nvidia, Salesforce,
   Oracle, Adobe.
@@ -374,12 +379,13 @@ company, the combined big-tech signal, recency-weighted). The static `PATTERN_FR
     two pointers 11.4%, heap 8.8%, … The 20% cap in `interview_weight` still applies.
 - **Batch boost:** `1 + 3 × min(1, heat / P90)`. Problems big tech never asked keep × 1, so they become less likely
   but are never excluded.
-- **Cache:** `data/company_freq.json` keeps the raw frequencies, so `HeatConfig` weights can be retuned without
-  a new download. The service reloads it when the file's mtime changes.
-- **Refresh:** `./run.sh` (bootstrap) downloads it when missing or older than 30 days: 80 GETs to
-  `raw.githubusercontent.com` with a generic User-Agent, and no user data is sent. Refresh by hand with
-  `python -m app.heat data --force`, which also prints the pattern table.
-- **Failure:** a failed download only warns. An older copy is kept; with no copy, the static table is used.
+- **Cache:** `data/company_freq.json` keeps the blended raw frequencies per company and window, so the company and window
+  weights in `HeatConfig` can be retuned without a new download. Changing the source weights needs `--force`.
+  The `sources` block records each source's as-of date, weight, list count and problem count. The service reloads it when the file's mtime changes.
+- **Refresh:** `./run.sh` (bootstrap) downloads it when missing or older than 30 days: 160 GETs to
+  `raw.githubusercontent.com` plus 2 to `api.github.com`, with a generic User-Agent, and no user data is sent.
+  Refresh by hand with `python -m app.heat data --force`, which also prints each source and the pattern table.
+- **Failure:** a failed download (every source failing) only warns. An older copy is kept; with no copy, the static table is used.
   A 404 (company without a list for a window) is skipped and recorded in `missing`.
 - **Tag fetching:** problems whose topics the dataset already gives are skipped by the LeetCode tag fetcher.
 - **Unrated classics:** zerotrac rates only contest problems (#746 onward). Only 43 of the 200 hottest MEDIUM/HARD
@@ -779,7 +785,7 @@ one command. It creates **only missing** files and never overwrites:
 | `lc-coach-log.json` | `{"meta": {"band": [startLow, startLow+150]}}`; focus is then seeded from pattern ratings |
 | `zerotrac_ratings.json` | downloaded once from the public zerotrac dataset (`data.json`), converted to `[{rating, title, slug}]` |
 | `lc_catalog.json` | LeetCode problem list (`catalog.py`); re-downloaded when older than 30 days; failure only warns |
-| `company_freq.json` | big-tech frequencies (`heat.py`); re-downloaded when older than 30 days; failure only warns |
+| `company_freq.json` | big-tech frequencies blended from 2 GitHub repos (`heat.py`); re-downloaded when older than 30 days; failure only warns |
 - **External call:** one GET to `raw.githubusercontent.com` with a generic User-Agent; no user data is sent.
 - **Failure:** a failed download, or one with < 500 problems, stops `run.sh` with a clear message and writes no
   ratings file. Rerun when online.

@@ -12,8 +12,9 @@ Then open **http://127.0.0.1:8000**. Needs Python 3.12+.
 The first run sets up a virtualenv, installs dependencies, creates an empty practice log and downloads public
 LeetCode problem ratings ([zerotrac](https://github.com/zerotrac/leetcode_problem_rating)) once.
 It also downloads big-tech company question frequencies
-([liquidslr/leetcode-company-wise-problems](https://github.com/liquidslr/leetcode-company-wise-problems)) and
-refreshes them monthly, together with LeetCode's public problem list. Everything stays on your machine.
+([liquidslr/leetcode-company-wise-problems](https://github.com/liquidslr/leetcode-company-wise-problems) and
+[snehasishroy/leetcode-companywise-interview-questions](https://github.com/snehasishroy/leetcode-companywise-interview-questions),
+blended) and refreshes them monthly, together with LeetCode's public problem list. Everything stays on your machine.
 
 | Today | Batch | Progress |
 |---|---|---|
@@ -25,7 +26,7 @@ refreshes them monthly, together with LeetCode's public problem list. Everything
 - picks daily batches of problems
 - rates each pattern and keeps you on the one that matters most for interviews
 - schedules spaced re-solves of your misses
-- runs AI debriefs (optional, via the Claude Code CLI)
+- parses your plain-words solve reports into log entries (optional, via the Claude Code CLI)
 
 ## Privacy: what is (not) in this repo
 The repo is public. Personal data and the original coaching-kit prompts are **git-ignored**
@@ -54,7 +55,8 @@ picks precise and filter exotic topics. Turn it off with `LC_AUTO_TAGS=0 ./run.s
 
 **Big-tech frequencies (automatic, external):** `./run.sh` downloads which problems Google, Meta, Amazon, Microsoft
 and 16 other big-tech companies asked, by recency (last 30 days counts most). It does this when the copy is missing or
-older than 30 days, and caches it in `data/company_freq.json`. Batches prefer problems big tech asked recently, and the
+older than 30 days, and caches it in `data/company_freq.json`. Two public repos are blended, and a much older one
+counts half, so one stale or wrong source can't skew it. If one of them fails, the other is used. Batches prefer problems big tech asked recently, and the
 focus choice uses how often each pattern is asked. If the download fails, the built-in frequencies are used.
 Refresh by hand: `.venv/bin/python -m app.heat data --force`.
 
@@ -133,7 +135,7 @@ All milestones so far are built:
 5. batches
 6. API + UI
 7. Claude CLI
-8. debrief
+8. debrief (removed 2026-12-08)
 9. topic tags
 10. readiness + markdown mirror
 11. pattern ratings (replace "graduated": continuous, interview-weighted focus)
@@ -156,8 +158,7 @@ All milestones so far are built:
 2. Solve cold, using the pre-code gate and the trace ritual (shown under the batch).
 3. **Log** from a batch row. Describe it in plain words (the CLI fills the form) or *enter manually*, then **Save**.
    On a miss the re-solve is scheduled (3d → 7d → 16d).
-4. Stuck? **Debrief**: paste your code and where you got stuck. Optionally add the new reframe to your library.
-5. **Progress**: readiness checklist, pattern ratings, weaknesses, queue, entries (edit/delete),
+4. **Progress**: readiness checklist, pattern ratings, weaknesses, queue, entries (edit/delete),
    and topic tag status.
 
 **How focus and band move.** Every pattern has a rating on the problem-rating scale, from your results

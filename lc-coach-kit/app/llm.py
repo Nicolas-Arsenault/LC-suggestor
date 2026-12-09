@@ -9,8 +9,9 @@ fall back to parsing `result`.
 
 Why not --bare: it disables OAuth/keychain auth, i.e. the subscription; it'd need an API key.
 
-Context is BOUNDED: callers pass a digest (see build_digest) plus only the specific kit docs and
-candidates for the task — never the full log or the full ratings file.
+Context is BOUNDED: callers pass only the specific kit docs and candidates for the task — never
+the full log or the full ratings file. (The paste-code debrief and its log digest were removed on
+2026-12-08 by user request.)
 
 Failure modes → LLMError with a human-readable message (CLI missing, timeout, non-zero exit,
 is_error, unparsable output). Callers degrade gracefully (form fallback, random focus picks).
@@ -26,16 +27,10 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
-from datetime import date
 from pathlib import Path
 
 from .patterns import PATTERNS
-from .queue import QueueItem
-from .state import CoachState
-from .stats import RateResult, newest_first, pattern_stats, trailing_clean_rate
 
-DIGEST_MAX_CHARS = 4000
-RECENT_LINES = 15
 
 
 class LLMError(Exception):
@@ -92,43 +87,6 @@ def parse_envelope(stdout: str) -> dict:
     if not isinstance(out, dict):
         raise LLMError("Claude CLI answer was not a JSON object")
     return out
-
-
-# ---------------------------------------------------------------- digest
-
-def _entry_line(e: dict) -> str:
-    if e["solved"] and not e["wrong"] and not e["hint"] and not e["reason"]:
-        outcome = "clean"
-    elif e["solved"]:
-        outcome = f"solved-messy({e['reason'] or str(e['wrong']) + ' wrong'})"
-    else:
-        outcome = f"MISS({e['reason'] or 'untagged'})"
-    topics = ",".join(e["topics"]) or "-"
-    return f"{e['date']} {e['kind']} {e['rating'] or '?'} {e['name'][:60]} [{topics}] {outcome}"
-
-
-def build_digest(entries: list[dict], live: list[dict], state: CoachState,
-                 due: list[QueueItem], today: date, max_chars: int = DIGEST_MAX_CHARS,
-                 skills: dict | None = None) -> str:
-    """Bounded summary for any CLI call: band/focus, live per-pattern rates, last 15 entries as
-    one-liners, top due re-solves. Hard-capped at max_chars (truncated with a marker)."""
-    t: RateResult = trailing_clean_rate(live)
-    lines = [f"Band {state.band[0]}-{state.band[1]}; focus {PATTERNS.get(state.focus, state.focus)}; "
-             f"trailing cold-clean {t.clean}/{t.total}."]
-    if skills:
-        weakest = sorted(skills.values(), key=lambda s: -s.priority)[:8]
-        lines.append(f"Pattern ratings vs bar {state.band[1]} (weakest first): " + "; ".join(
-            f"{s.label} {round(s.rating)} ({s.attempts})" for s in weakest))
-    ps = sorted(pattern_stats(live, today).values(), key=lambda s: -(s.weighted_fail_rate or 0))
-    if ps:
-        lines.append("Live pattern fail-rates: " + "; ".join(
-            f"{PATTERNS.get(s.pattern, s.pattern)} {s.fails}/{s.attempts}" for s in ps[:8]))
-    lines.append(f"Last {RECENT_LINES} attempts (newest first):")
-    lines += ["- " + _entry_line(e) for e in newest_first(entries)[:RECENT_LINES]]
-    if due:
-        lines.append("Due re-solves: " + "; ".join(f"{i.name} (missed {i.misses}x)" for i in due[:5]))
-    text = "\n".join(lines)
-    return text if len(text) <= max_chars else text[: max_chars - 15] + "\n…[truncated]"
 
 
 def read_kit_doc(data_dir: Path, name: str, fallback: str) -> str:
@@ -318,76 +276,6 @@ Return every slug exactly as written."""
     for p in cli.run_json(prompt, _classify_schema()).get("problems", []):
         if isinstance(p, dict) and p.get("slug") in asked:
             out[p["slug"]] = [{"subpattern": s} for s in p.get("subpatterns") or [] if s in SUBPATTERNS][:2]
-    return out
-
-
-# ---------------------------------------------------------------- debrief (M8)
-
-BUCKETS = ["reading", "execution", "complexity", "recognition", "knowledge"]
-# Debrief bucket → lc-log.json `reason` (schema has no "knowledge" tag; a knowledge gap is logged
-# as "pattern" — the technique wasn't available to recognize).
-BUCKET_TO_REASON = {"reading": "state", "execution": "bugs", "complexity": "slow",
-                    "recognition": "pattern", "knowledge": "pattern"}
-
-DEBRIEF_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "root_cause": {"type": "string"},
-        "fix": {"type": "string"},
-        "trigger": {"type": "string"},
-        "bucket": {"type": "string", "enum": BUCKETS},
-        "matched_reframe": {"type": "string"},
-        "new_reframe": {"type": "string"},
-    },
-    "required": ["root_cause", "fix", "trigger", "bucket", "matched_reframe", "new_reframe"],
-}
-
-METHOD_FALLBACK = ("Workflow: model-read; state plan + invariant; disqualify-the-tool; code to the invariant; "
-                   "trace n=1 and an adversarial case before submitting; on WA reproduce, don't guess.")
-LIBRARY_FALLBACK = "(no recognition library yet)"
-
-
-def debrief_prompt(method: str, library: str, digest: str, problem: str, code: str, stuck: str) -> str:
-    return f"""You are my LeetCode coach. Give a specific, honest debrief in the house style below —
-no generic praise, no full solution dump. Use my history to spot repeated mistakes.
-
-=== HOUSE METHOD (follow it) ===
-{method}
-
-=== RECOGNITION LIBRARY (canonical signal -> reframe entries) ===
-{library}
-
-=== MY RECENT HISTORY (digest) ===
-{digest}
-
-=== THIS ATTEMPT ===
-Problem: {problem.strip()[:200] or "(not given)"}
-Where I got stuck:
-{stuck.strip()[:2000]}
-My code:
-{code.strip()[:6000]}
-
-Answer fields:
-- root_cause: the REAL root cause (which workflow step failed / which invariant broke), 1-3 sentences.
-- fix: the concrete fix or correct approach, short; reference my code.
-- trigger: ONE line "signal -> technique" I can recognize cold next time.
-- bucket: reading | execution | complexity | recognition | knowledge.
-- matched_reframe: the library entry this matches, quoted briefly, or "" if none.
-- new_reframe: if this is a reframe NOT in the library, one line in the library's
-  "**signal** -> **reframe** (why)" style; else ""."""
-
-
-def debrief(cli: ClaudeCLI, method: str, library: str, digest: str,
-            problem: str, code: str, stuck: str) -> dict:
-    """Run a debrief; returns the sanitized fields + the lc-log reason for the bucket."""
-    if not (code.strip() or stuck.strip()):
-        raise LLMError("paste your code or describe where you got stuck")
-    raw = cli.run_json(debrief_prompt(method, library, digest, problem, code, stuck), DEBRIEF_SCHEMA)
-    bucket = raw.get("bucket") if raw.get("bucket") in BUCKETS else "recognition"
-    out = {k: str(raw.get(k) or "").strip() for k in
-           ("root_cause", "fix", "trigger", "matched_reframe", "new_reframe")}
-    out["bucket"] = bucket
-    out["reason"] = BUCKET_TO_REASON[bucket]
     return out
 
 

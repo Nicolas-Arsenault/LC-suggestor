@@ -398,48 +398,8 @@ function editEntry(e) {
   }), h("a", { class: "link secondary", href: "#entries" }, "Cancel"));
 }
 
-// ---------- Debrief ----------
-const DEBRIEF_TO_REASON = { reading: "state", execution: "bugs", complexity: "slow", recognition: "pattern", knowledge: "pattern" };
-async function showDebrief() {
-  const problem = h("input", { placeholder: "Problem (optional)" });
-  const stuck = h("textarea", { placeholder: "Where did you get stuck?" });
-  const code = h("textarea", { placeholder: "Paste your code", style: "font-family: ui-monospace, Menlo, monospace; font-size: 14px" });
-  const status = h("p", { class: "thinking" });
-  const out = h("div");
-  const go = h("button", { class: "primary", onclick: async () => {
-    go.disabled = true; status.textContent = "thinking…"; out.replaceChildren();
-    try {
-      const d = await api("/api/debrief", { method: "POST",
-        body: { problem: problem.value, code: code.value, stuck: stuck.value } });
-      status.textContent = "";
-      const field = (label, text) => text ? h("section", {}, h("h1", {}, label), h("pre", { class: "out" }, text)) : null;
-      out.append(
-        field("Root cause", d.root_cause), field("Fix", d.fix), field("Trigger", d.trigger),
-        field("Bucket", d.bucket), field("Matches library", d.matched_reframe));
-      if (d.new_reframe) {
-        const add = h("button", { onclick: async () => {
-          add.disabled = true;
-          try { await api("/api/reframe", { method: "POST", body: { text: d.new_reframe } });
-                add.textContent = "Added to recognition library"; }
-          catch (err) { out.append(errorBox(err)); add.disabled = false; }
-        } }, "Add to recognition library");
-        out.append(h("section", {}, h("h1", {}, "New reframe"), h("pre", { class: "out" }, d.new_reframe), add));
-      }
-      out.append(h("a", { class: "link secondary", href: "#log", onclick: () => {
-        sessionStorage.setItem("lc-prefill", JSON.stringify({
-          name: problem.value, solved: false, reason: d.reason || DEBRIEF_TO_REASON[d.bucket] || "",
-          note: d.trigger }));
-      } }, "log this"));
-    } catch (err) { status.textContent = ""; out.append(errorBox(err)); }
-    finally { go.disabled = false; }
-  } }, "Get debrief");
-  render(h("h1", {}, "Debrief"), problem, h("label", {}, "Where you got stuck"), stuck,
-    h("label", {}, "Code"), code, go, status, out);
-}
-
 // ---------- router ----------
-const ROUTES = { today: showToday, batch: showBatch, log: showLog, progress: showProgress, entries: showEntries,
-                 debrief: showDebrief };
+const ROUTES = { today: showToday, batch: showBatch, log: showLog, progress: showProgress, entries: showEntries };
 window.LC_ROUTES = ROUTES;  // later milestones register extra screens here
 async function route() {
   const name = (location.hash || "#today").slice(1).split("-")[0];   // "#mock-<id>" → the mock route
