@@ -389,3 +389,178 @@ def debrief(cli: ClaudeCLI, method: str, library: str, digest: str,
     out["bucket"] = bucket
     out["reason"] = BUCKET_TO_REASON[bucket]
     return out
+
+
+# ---------------------------------------------------------------- interview reports (reports.py)
+
+REPORTS_SCHEMA = {
+    "type": "object",
+    "properties": {"posts": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "topic": {"type": "string"},
+            "problems": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"slug": {"type": "string"}, "problem": {"type": "string"},
+                               "follow_ups": {"type": "array", "items": {"type": "string"}},
+                               "round": {"type": "string"}},
+                "required": ["slug", "problem", "follow_ups", "round"]}}},
+        "required": ["topic", "problems"]}}},
+    "required": ["posts"],
+}
+
+
+def extract_reports(cli: ClaudeCLI, posts: list[dict]) -> dict[str, list[dict]]:
+    """Interview-experience posts → per topic: the CODING problems asked (+ follow-ups).
+    `slug` must be the exact LeetCode problem when confident, else "" (reports.py validates it)."""
+    body = "\n\n".join(f"=== POST {p['topic']} ({p['company']}) — {p['title']}\n{p['content']}" for p in posts)
+    prompt = f"""You read software-engineering interview reports and extract the CODING questions asked.
+For every post return its topic id and a list of coding problems (empty list when the post has none:
+behavioral, system design only, questions about chances/compensation, etc.).
+Per problem:
+- slug: the LeetCode problem's URL slug (e.g. "time-based-key-value-store") ONLY when you are confident
+  the question is that LeetCode problem or a trivially reworded version of it; otherwise "".
+- problem: one line describing what was asked, in your words.
+- follow_ups: the follow-up questions the interviewer asked, as reported (one line each; [] if none).
+- round: "phone", "onsite", "oa" or "" if unclear.
+Never invent problems or follow-ups that the post doesn't report.
+
+{body}"""
+    raw = cli.run_json(prompt, REPORTS_SCHEMA)
+    return {str(p.get("topic")): list(p.get("problems") or []) for p in raw.get("posts") or []}
+
+
+# ---------------------------------------------------------------- mock interviews (mock.py)
+
+def _who(company: str) -> str:
+    return f"a {company} software engineer interviewing a candidate" if company else \
+        "a big-tech software engineer interviewing a candidate"
+
+
+INTERVIEWER_SCHEMA = {"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]}
+
+
+def interviewer_reply(cli: ClaudeCLI, company: str, statement: str, reference: str,
+                      qa: list[dict], question: str) -> str:
+    """Answer a clarifying question the way a real interviewer would: facts about the problem
+    (constraints, edge cases, input/output format), short, NO hints toward the solution."""
+    hist = "\n".join(f"Candidate: {x['q']}\nYou: {x['a']}" for x in qa[-6:])
+    prompt = f"""You are {_who(company)} in a 45-minute coding round. Answer the candidate's clarifying question
+in 1-3 short spoken sentences, like a real interviewer: give facts about the problem (constraints, edge cases,
+input/output format, what to return). NEVER hint at the algorithm or data structure, and never reveal the
+solution; if they ask for a hint, say they should think out loud about their approach first.
+If the question isn't clear (speech-to-text may garble words), ask them to rephrase.
+
+Problem:
+{statement[:6000]}
+
+(Private, for answering accurately only: a reference solution)
+{reference[:3000]}
+
+Conversation so far:
+{hist or "(none)"}
+
+Candidate's question: {question}"""
+    return str(cli.run_json(prompt, INTERVIEWER_SCHEMA).get("reply", "")).strip()
+
+
+FOLLOWUPS_SCHEMA = {
+    "type": "object",
+    "properties": {"followups": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"question": {"type": "string"}, "source": {"type": "string"}},
+        "required": ["question", "source"]}}},
+    "required": ["followups"],
+}
+
+
+def mock_followups(cli: ClaudeCLI, company: str, statement: str, code: str, reported: list[dict],
+                   context: str, n: int = 2) -> list[dict]:
+    """n spoken follow-ups. Sources, in order of preference (user decision 2026-12-08): follow-ups
+    reported in real interviews for this problem, Claude's knowledge of the usual follow-ups, and the
+    app's data (`context`: harder related subpatterns, similar problems, the user's weak spots)."""
+    rep = "\n".join(f"- ({r['company']}, {r['date']}) {f}" for r in reported for f in r["follow_ups"])
+    prompt = f"""You are {_who(company)}. The candidate just submitted the code below. Ask exactly {n} follow-up
+questions, each 1-2 spoken sentences, the way a real interviewer would after this problem.
+Choose them in this order of preference:
+1. Follow-ups that were actually asked in reported interviews for this problem (listed below), adapted to the
+   candidate's code. Prefer the company's own reports. Set source to "reported: <company> <date>".
+2. The standard follow-ups interviewers use for this problem (complexity, edge cases, a variant, scale/streaming,
+   memory limits). Set source to "common".
+3. Questions that probe the related areas below. Set source to "related: <area>".
+Don't ask them to write new code; these are discussion questions. Don't repeat what their code already answers.
+
+Problem:
+{statement[:5000]}
+
+Candidate's code:
+{code[:5000]}
+
+Reported follow-ups for this problem:
+{rep or "(none reported)"}
+
+Related areas (app data):
+{context or "(none)"}"""
+    items = cli.run_json(prompt, FOLLOWUPS_SCHEMA).get("followups") or []
+    return [{"question": str(i.get("question", "")).strip(), "source": str(i.get("source", "")).strip()[:80]}
+            for i in items if str(i.get("question", "")).strip()][:n]
+
+
+SCORE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "axes": {"type": "object", "properties": {a: {"type": "object", "properties": {
+            "score": {"type": "integer", "minimum": 1, "maximum": 4},
+            "evidence": {"type": "array", "items": {"type": "string"}}}, "required": ["score", "evidence"]}
+            for a in ("communication", "problem_solving", "coding", "verification")},
+            "required": ["communication", "problem_solving", "coding", "verification"]},
+        "summary": {"type": "string"},
+        "top_fixes": {"type": "array", "items": {"type": "string"}},
+        "fail_reason": {"type": "string", "enum": ["", "bugs", "pattern", "state", "slow"]},
+    },
+    "required": ["axes", "summary", "top_fixes", "fail_reason"],
+}
+
+
+def score_mock(cli: ClaudeCLI, rubric: str, company: str, statement: str, transcript: str, code_timeline: str,
+               final_code: str, tests: str, followups: str, signals: str) -> dict:
+    """Score a finished mock against the rubric. Every score must cite evidence (a timestamped quote
+    or a code line). The measured facts (tests, timings) must not be contradicted."""
+    prompt = f"""You are a calibrated {company or "big-tech"} interviewer writing feedback for a 45-minute coding round.
+Score the candidate strictly by the rubric below. Each axis: an integer 1-4 and 1-3 pieces of evidence, each a
+quote with its [mm:ss] timestamp from the transcript or a line of their code. The transcript is speech-to-text,
+so ignore garbled words; judge what they meant. The MEASURED FACTS are ground truth: never contradict them.
+- summary: 2-3 sentences, direct, like real interview feedback.
+- top_fixes: the 3 most valuable concrete things to do differently next time.
+- fail_reason (for the practice log): "" if the solution is correct and optimal and was well verified; else the
+  main cause: "pattern" (didn't find the right approach), "bugs" (approach right, implementation wrong), "state"
+  (misread the problem / wrong model), "slow" (correct but sub-optimal complexity or too slow to finish).
+
+=== RUBRIC ===
+{rubric[:8000]}
+
+=== PROBLEM ===
+{statement[:5000]}
+
+=== MEASURED FACTS ===
+{signals}
+Hidden tests: {tests}
+
+=== TRANSCRIPT (timestamps since the start) ===
+{transcript[:30000]}
+
+=== CODE TIMELINE (snapshots) ===
+{code_timeline[:8000]}
+
+=== FINAL CODE ===
+{final_code[:6000]}
+
+=== FOLLOW-UPS ===
+{followups[:4000]}"""
+    raw = cli.run_json(prompt, SCORE_SCHEMA)
+    axes = {a: {"score": max(1, min(4, int((raw.get("axes") or {}).get(a, {}).get("score", 1)))),
+                "evidence": [str(x)[:400] for x in ((raw.get("axes") or {}).get(a, {}).get("evidence") or [])][:3]}
+            for a in ("communication", "problem_solving", "coding", "verification")}
+    reason = raw.get("fail_reason") if raw.get("fail_reason") in ("", "bugs", "pattern", "state", "slow") else ""
+    return {"axes": axes, "summary": str(raw.get("summary", ""))[:1500],
+            "top_fixes": [str(x)[:400] for x in raw.get("top_fixes") or []][:3], "fail_reason": reason}

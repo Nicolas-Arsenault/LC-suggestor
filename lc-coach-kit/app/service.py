@@ -19,7 +19,10 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
+from . import reports as reports_mod, speech
+from .mock_service import MockMixin
 from . import catalog, classify, coverage, dashboard_md, expected, lc_profile, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
+from . import config as config_mod
 from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, core_patterns, normalize_slug, patterns_for_entry
 from .taxonomy import SUBPATTERNS, TAXONOMY, explicit_pairs
@@ -40,11 +43,12 @@ def new_id() -> str:
     return "".join(secrets.choice(_ID_ALPHABET) for _ in range(16))
 
 
-class Coach:
+class Coach(MockMixin):
     def __init__(self, paths: DataPaths, clock: Clock = datetime.now,
                  focus_picker: batch_mod.FocusPicker | None = None,
                  cli: llm.ClaudeCLI | None = None, tag_fetcher: tags.TagFetcher | None = None,
-                 auto_tags: bool = False, auto_estimates: bool = False, auto_classify: bool = False):
+                 auto_tags: bool = False, auto_estimates: bool = False, auto_classify: bool = False,
+                 transcriber: speech.Transcriber | None = None):
         """cli=None disables every LLM feature (tests, or no CLI installed). When a cli is given
         and no explicit focus_picker, batches ask the CLI to pick focus problems.
         auto_tags=True fetches LeetCode topic tags in the background automatically (see
@@ -65,6 +69,10 @@ class Coach:
         self.base_index = RatingsIndex.load(paths.ratings)  # zerotrac only
         self.refiner = estimate.EstimateRefiner(paths.estimates)
         self.classifier = classify.Classifier(paths.classifications)
+        self.transcriber = transcriber or speech.Transcriber(paths.data_dir / config_mod.MOCK.model_file)
+        self.mock_lock = threading.Lock()
+        self.report_miner = reports_mod.ReportMiner(paths.interview_reports, config_mod.HEAT.companies,
+                                                    today=self.today)
         self.importer = lc_profile.ProfileImporter(paths.solved, today=self.today,
                                                    on_done=self.auto_classify_problems)
         self.refresh_estimates()

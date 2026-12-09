@@ -87,6 +87,11 @@ class DataPaths:
         return self.data_dir / "lc_dataset.json"
 
     @property
+    def interview_reports(self) -> Path:
+        """Interview reports mined from LeetCode Discuss (app/reports.py); git-ignored."""
+        return self.data_dir / "interview_reports.json"
+
+    @property
     def mocks(self) -> Path:
         """One folder per mock interview (app/mock.py); git-ignored."""
         return self.data_dir / "mocks"
