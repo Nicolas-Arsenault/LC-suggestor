@@ -82,7 +82,7 @@ class MockMixin:
         hot = self._company_heat(company)
         rep = reports.by_slug(self._reports_doc())
         excluded = batch_mod.excluded_slugs(log["entries"], state, self._coach(), index)
-        excluded |= set(self._solved_doc()["solved"]) | {m["slug"] for m in mock.history(self.paths.mocks)}
+        excluded |= set(self._solved_doc()["solved"]) | {m["slug"] for m in mock.history(self.paths.mocks) if m["phase"] == "done"}
         out = []
         for slug, p in ds.items():
             item = index.by_slug.get(slug)
@@ -110,7 +110,8 @@ class MockMixin:
         cov = self._coverage(log)
         weak = {p for p in core_patterns(state.band) if not ev.skills[p].passing}
         uncovered = {s for subs in cov.key.values() for s in subs if s not in cov.covered}
-        recent = [m.get("pattern") for m in mock.history(self.paths.mocks)[:MOCK.recent_patterns]]
+        done = [m for m in mock.history(self.paths.mocks) if m["phase"] == "done"]   # abandoned ones don't count
+        recent = [m.get("pattern") for m in done[:MOCK.recent_patterns]]
         pick = mock.choose_problem(self._mock_candidates(company), state.band, weak, uncovered, recent,
                                    random.Random(seed))
         if pick is None:
@@ -182,13 +183,20 @@ class MockMixin:
                 mock.save(self.paths.mocks, m)
             return mock.public(m)
 
-    def mock_chunk(self, mid: str, audio: bytes) -> dict:
-        """Append a recording chunk (MediaRecorder timeslice) to the solve recording."""
+    def mock_chunk(self, mid: str, audio: bytes, first: bool = False, ext: str = "webm") -> dict:
+        """Append a recording chunk (MediaRecorder timeslice). `first` = the first chunk of a new
+        recorder (page load / resume): it starts a new part, stamped with the current mock time, so a
+        reload never corrupts the earlier audio and timestamps stay right."""
         with self.mock_lock:
             m = self._mock(mid)
             if m["phase"] != "solve":
                 raise StoreError("not in the solve phase")
-            with open(mock.mock_dir(self.paths.mocks, mid) / "main.webm", "ab") as fh:
+            parts = m.setdefault("parts", [])
+            if first or not parts:
+                ext = ext if ext.isalnum() else "webm"
+                parts.append({"file": f"part-{len(parts)}.{ext}", "offset": self._t(m)})
+                mock.save(self.paths.mocks, m)
+            with open(mock.mock_dir(self.paths.mocks, mid) / parts[-1]["file"], "ab") as fh:
                 fh.write(audio)
         return {"ok": True}
 
@@ -246,7 +254,8 @@ class MockMixin:
         with self.mock_lock:
             m = self._mock(mid)
             m["phase"] = "abandoned"
-            (mock.mock_dir(self.paths.mocks, mid) / "main.webm").unlink(missing_ok=True)
+            for part in m.get("parts", []):
+                (mock.mock_dir(self.paths.mocks, mid) / part["file"]).unlink(missing_ok=True)
             mock.save(self.paths.mocks, m)
             return mock.public(m)
 
@@ -267,11 +276,13 @@ class MockMixin:
     def _score(self, mid: str) -> None:
         m = self._mock(mid)
         d = mock.mock_dir(self.paths.mocks, mid)
-        rec = d / "main.webm"
         errors = []
-        if rec.exists():
+        for part in m.get("parts", []):
+            rec = d / part["file"]
+            if not rec.exists():
+                continue
             try:
-                off = m["solve_started_s"] or 0
+                off = part["offset"]
                 m["transcript"] += [{"start": round(s.start + off, 1), "end": round(s.end + off, 1), "text": s.text,
                                      "who": "candidate"} for s in self.transcriber.transcribe(rec)]
             except (speech.SpeechError, speech.SpeechUnavailable) as exc:

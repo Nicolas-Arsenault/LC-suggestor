@@ -148,6 +148,11 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
         return out
 
     # ---------- mock interviews ----------
+    @app.get("/api/progress/history")
+    def progress_history() -> dict:
+        """Progress graphs: readiness % over time (weekly replay) and mock rubric scores."""
+        return {"readiness": guard(coach.readiness_history), "mocks": guard(coach.mock_history)}
+
     @app.get("/api/mock/status")
     def mock_status() -> dict:
         return guard(coach.mock_status)
@@ -171,8 +176,9 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
         return guard(coach.mock_clip, mid, audio, ext, purpose, index)
 
     @app.post("/api/mock/{mid}/chunk")
-    async def mock_chunk(mid: str, request: Request) -> dict:
-        return guard(coach.mock_chunk, mid, await request.body())
+    async def mock_chunk(mid: str, request: Request, first: int = 0, ext: str = "webm") -> dict:
+        """Raw audio chunk; first=1 starts a new recording part (new recorder after a reload)."""
+        return guard(coach.mock_chunk, mid, await request.body(), bool(first), ext)
 
     @app.post("/api/mock/{mid}/begin")
     def mock_begin(mid: str) -> dict:

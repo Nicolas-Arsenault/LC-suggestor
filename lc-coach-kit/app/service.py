@@ -15,7 +15,7 @@ import random
 import secrets
 import string
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 from . import batch as batch_mod
@@ -342,6 +342,39 @@ class Coach(MockMixin):
                                set(self._coverage(log).covered))
         return {"value": None if r is None else round(r * 100), "problems": len(problems),
                 "range": [expected.EXPECTED.low, expected.EXPECTED.high]}
+
+    def readiness_history(self, step_days: int = 7) -> list[dict]:
+        """Progress graph: expected readiness % replayed at weekly points (from the first logged
+        attempt to today). Each point uses only the attempts logged up to that date and that
+        date as "today" (recency, coverage windows); imports, ratings data and the band are
+        today's, so early points are approximate. Cached until the log or data files change."""
+        log = self._log()
+        files = (self.paths.log, self.paths.classifications, self.paths.company_freq, self.paths.estimates,
+                 self.paths.solved)
+        stamp = (tuple(f.stat().st_mtime if f.exists() else None for f in files), self.today())
+        hit = self._mtime_cache.get("_readiness_history")
+        if hit and hit[0] == stamp:
+            return hit[1]
+        dates = sorted(e["date"] for e in log["entries"] if e.get("date"))
+        out: list[dict] = []
+        if dates:
+            first, end = date.fromisoformat(dates[0]), self.today()
+            points = [first + timedelta(days=i) for i in range(0, (end - first).days + 1, step_days)]
+            if not points or points[-1] != end:
+                points.append(end)
+            real_clock = self.clock
+            try:
+                for d in points:
+                    sub_log = dict(log, entries=[e for e in log["entries"] if e.get("date", "") <= d.isoformat()])
+                    self.clock = lambda d=d: datetime.combine(d, datetime.min.time()).replace(hour=23)
+                    ev = self._evaluate(sub_log, self._state(sub_log))
+                    v = self.expected_readiness(sub_log, ev)["value"]
+                    if v is not None:
+                        out.append({"date": d.isoformat(), "value": v, "attempts": len(sub_log["entries"])})
+            finally:
+                self.clock = real_clock
+        self._mtime_cache["_readiness_history"] = (stamp, out)
+        return out
 
     def _decide_and_save(self, log: dict) -> decisions.Evaluation:
         """Re-evaluate after a change, apply fired decisions, persist state, refresh the md mirror."""

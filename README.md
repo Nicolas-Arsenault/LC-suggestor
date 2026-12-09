@@ -177,4 +177,22 @@ problems only: DP variants and shortest paths join the core patterns once the ba
 competitive-only topics (segment/Fenwick trees, string algorithms, …) are filtered out.
 Tick **Timed mock** when logging a mock interview.
 
+**Mock interviews (twice a week).** Open **Mock**, optionally pick a company, and *Start mock*.
+- **The round:** ask clarifying questions out loud, talk through your approach, then code while thinking out loud.
+  Nothing runs, as in a real round. Then answer 2 spoken follow-ups.
+- **Problems:** real past interview questions, picked by recent company frequency and boosted by interview reports
+  mined from LeetCode Discuss, at your band and aimed at your weak patterns. The follow-ups come from those reports
+  first.
+- **The report:** hidden tests, timings, a 1–4 score on Communication / Problem solving / Coding / Verification with
+  quoted evidence, a verdict, and 3 fixes. Then *Log this mock*. Progress graphs readiness % over time and your mock
+  scores.
+- **One-time setup:**
+  ```bash
+  brew install whisper-cpp ffmpeg
+  .venv/bin/python -m app.speech --install-model   # 466 MB speech model, local only
+  .venv/bin/python -m app.lcdataset                # problem statements + hidden tests (37 MB)
+  ```
+- **Privacy:** audio stays on your Mac and is deleted after transcription. `LC_AUTO_REPORTS=0` stops the weekly
+  Discuss refresh.
+
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).

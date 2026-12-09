@@ -141,8 +141,10 @@ def test_full_mock_flow(coach):
     out = coach.mock_clip(mid, b"audio", "webm", "clarify")
     assert out == {"heard": "what is the input range", "reply": "Inputs fit in 32-bit ints."}
     coach.mock_begin_solve(mid)
-    coach.mock_chunk(mid, b"part1")
+    coach.mock_chunk(mid, b"part1", first=True)
     coach.mock_chunk(mid, b"part2")
+    coach._clock["t"] = datetime(2026, 12, 8, 10, 5, 0)
+    coach.mock_chunk(mid, b"after-reload", first=True)                      # a new recorder → a new part
     coach.mock_snapshot(mid, DATASET["add-two"]["starter"])
     coach._clock["t"] = datetime(2026, 12, 8, 10, 12, 0)
     code = REF.replace("return a + b", "return a + b + (a < 0)")                # fails the 2nd assert
@@ -156,12 +158,20 @@ def test_full_mock_flow(coach):
     assert r["verdict"] == "hire" and r["signals"]["solve_minutes"] > 0
     assert r["log_prefill"]["solved"] is False and r["log_prefill"]["reason"] == "bugs"
     assert r["log_prefill"]["topics"][0] == "Mock"
-    assert not (coach.paths.mocks / mid / "main.webm").exists()               # audio deleted
+    assert not list((coach.paths.mocks / mid).glob("part-*"))                 # audio deleted
+    starts = [t["start"] for t in done["transcript"] if t["text"] == "I'll just add them"]
+    assert len(starts) == 2 and starts[1] == 300.0                            # 2nd part offset at 05:00
     assert any(t["who"] == "interviewer" for t in done["transcript"])
     hist = coach.mock_history()
     assert hist[0]["scores"]["coding"] == 3 and hist[0]["tests"] == "1/2" and hist[0]["company"] == "Google"
     with pytest.raises(StoreError, match="no mock problem"):
         coach.mock_start()                                                    # the only problem was used
+
+
+def test_abandoned_mock_frees_its_problem(coach):
+    m = coach.mock_start()
+    coach.mock_abandon(m["id"])
+    assert coach.mock_start()["slug"] == "add-two"
 
 
 def test_start_requires_setup(coach):
