@@ -178,12 +178,15 @@ problems only: DP variants and shortest paths join the core patterns once the ba
 competitive-only topics (segment/Fenwick trees, string algorithms, …) are filtered out.
 Tick **Timed mock** when logging a mock interview.
 
-**Mock interviews (twice a week).** Open **Mock**, optionally pick a company, and *Start mock*.
+**Mock interviews (twice a week, optional).** Open **Mock**, optionally pick a company, and *Start mock*.
 - **The round:** ask clarifying questions out loud, talk through your approach, then code while thinking out loud.
   Nothing runs, as in a real round. Then answer 2 spoken follow-ups.
 - **Problems:** real past interview questions, picked by recent company frequency and boosted by interview reports
   mined from LeetCode Discuss, at your band and aimed at your weak patterns. The follow-ups come from those reports
-  first.
+  first. They come from the same problem pool as batches, premium and design problems included. A premium
+  statement opens on LeetCode, and problems without hidden tests are judged by reading your code.
+- **Did a mock with a person?** *Log it* on the Mock page. It counts toward the 2 a week, and you can *Skip this
+  week*.
 - **The report:** hidden tests, timings, a 1–4 score on Communication / Problem solving / Coding / Verification with
   quoted evidence, a verdict, and 3 fixes. Then *Log this mock*. Progress graphs readiness % over time and your mock
   scores.

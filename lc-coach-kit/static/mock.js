@@ -292,18 +292,18 @@ function renderReport(m) {
   const sig = r.signals;
   const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.round(s) % 60).padStart(2, "0")}`;
   render(
-    h("h1", {}, `${m.title} · ${m.rating}`),
-    h("p", { class: "muted small" }, `${m.date} · ${m.company || "big tech"} · `,
-      h("a", { class: "link", href: m.url, target: "_blank", rel: "noopener" }, "problem")),
+    h("h1", {}, m.rating ? `${m.title} · ${m.rating}` : m.title),
+    h("p", { class: "muted small" }, `${m.date} · ${m.kind === "human" ? "human mock · " : ""}${m.company || "big tech"}`,
+      m.url ? [" · ", h("a", { class: "link", href: m.url, target: "_blank", rel: "noopener" }, "problem")] : null),
     m.error ? h("p", { class: "notice" }, m.error) : null,
-    h("p", { class: "big" }, r.verdict || "not scored"),
+    h("p", { class: "big" }, r.verdict || (m.kind === "human" ? "no verdict given" : "not scored")),
     r.summary ? h("p", { class: "line" }, r.summary) : null,
-    r.axes ? h("section", {}, h("h1", {}, "Rubric"), MOCK_AXES.map(([k, label]) => h("div", {},
+    r.axes ? h("section", {}, h("h1", {}, "Rubric"), MOCK_AXES.filter(([k]) => r.axes[k]).map(([k, label]) => h("div", {},
       h("p", { class: "line" }, h("b", {}, `${label}: ${r.axes[k].score}/4`)),
       h("ul", { class: "plain small" }, r.axes[k].evidence.map((e) => h("li", {}, e)))))) : null,
     r.top_fixes.length ? h("section", {}, h("h1", {}, "Do differently next time"),
       h("ol", {}, r.top_fixes.map((x) => h("li", {}, x)))) : null,
-    h("section", {}, h("h1", {}, "Facts"),
+    sig ? h("section", {}, h("h1", {}, "Facts"),
       h("ul", { class: "plain" },
         h("li", {}, t.ran ? `Hidden tests: ${t.passed}/${t.total} passed` : `Hidden tests not run: ${t.reason}`),
         h("li", {}, `Solve time: ${sig.solve_minutes} min · first code at ${sig.first_code_s === null ? "never" : fmt(sig.first_code_s)}`),
@@ -311,12 +311,12 @@ function renderReport(m) {
           (sig.silences.length ? sig.silences.map((g) => `${fmt(g.start)} (${g.length} s)`).join(", ") : "none"))),
       t.ran && t.passed < t.total ? h("details", {}, h("summary", {}, "Failing tests"),
         h("ul", { class: "plain small" }, t.results.filter((x) => !x.passed).slice(0, 5).map((x) =>
-          h("li", {}, h("code", {}, x.args[0]), ` → ${x.error}`)))) : null),
+          h("li", {}, h("code", {}, x.args[0]), ` → ${x.error}`)))) : null) : null,
     m.followups.length ? h("section", {}, h("h1", {}, "Follow-ups"), m.followups.map((f) =>
       h("p", { class: "small" }, h("b", {}, f.question), h("span", { class: "muted" }, ` (${f.source})`), h("br"), f.answer || "(no answer)"))) : null,
-    h("details", {}, h("summary", {}, "Transcript"),
-      h("pre", { class: "out small" }, m.transcript.map((s) => `[${fmt(s.start)}] ${s.who === "interviewer" ? "Interviewer" : "You"}: ${s.text}`).join("\n"))),
-    h("details", {}, h("summary", {}, "Your code"), h("pre", { class: "out small code" }, m.final_code)),
+    m.transcript.length ? h("details", {}, h("summary", {}, "Transcript"),
+      h("pre", { class: "out small" }, m.transcript.map((s) => `[${fmt(s.start)}] ${s.who === "interviewer" ? "Interviewer" : "You"}: ${s.text}`).join("\n"))) : null,
+    m.final_code ? h("details", {}, h("summary", {}, "Your code"), h("pre", { class: "out small code" }, m.final_code)) : null,
     r.log_prefill ? h("button", { class: "primary", onclick: () => {
       sessionStorage.setItem("lc-prefill", JSON.stringify(r.log_prefill)); location.hash = "#log";
     } }, "Log this mock") : null,
