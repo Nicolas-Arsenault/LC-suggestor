@@ -51,8 +51,8 @@ def choose_problem(cands: list[Candidate], band: list[int], weak_patterns: set[s
     """Weighted draw (see module doc). `cands` are already filtered for repeats / class / dataset."""
     low, high = band
     diffs = {"Medium"} | ({"Hard"} if high >= 1850 else set())
-    pool = [c for c in cands if c.difficulty in diffs and (c.heat > 0 or c.reports)
-            and c.pattern not in set(recent_patterns)]
+    recent = {p for p in recent_patterns if p}          # an unclassified past mock blocks nothing
+    pool = [c for c in cands if c.difficulty in diffs and (c.heat > 0 or c.reports) and c.pattern not in recent]
     for widen in (0, 100, 200):
         inband = [c for c in pool if low - widen <= c.rating <= high + widen]
         if inband:
@@ -87,18 +87,36 @@ def signals(transcript: list[dict], snapshots: list[dict], starter: str, solve_s
     - solve_minutes: solve start → submit"""
     norm = " ".join(starter.split())
     first = next((s["t"] for s in snapshots if " ".join(s["code"].split()) not in ("", norm)), None)
-    segs = sorted((s for s in transcript if s["end"] >= solve_start_s), key=lambda s: s["start"])
+    segs = sorted((s for s in transcript if s["end"] >= solve_start_s and s.get("who", "candidate") == "candidate"),
+                  key=lambda s: s["start"])
     gaps, cur = [], solve_start_s
-    for s in segs:
-        if s["start"] - cur >= silence_s:
-            gaps.append({"start": round(cur), "length": round(s["start"] - cur)})
-        cur = max(cur, s["end"])
+    spoken = 0.0
+    for s in segs:            # intervals may overlap: count each second of speech once
+        a, b = max(s["start"], solve_start_s), min(s["end"], submit_s)
+        if a - cur >= silence_s:
+            gaps.append({"start": round(cur), "length": round(a - cur)})
+        if b > max(a, cur):
+            spoken += b - max(a, cur)
+        cur = max(cur, b)
     if submit_s - cur >= silence_s:
         gaps.append({"start": round(cur), "length": round(submit_s - cur)})
     span = max(1.0, submit_s - solve_start_s)
-    spoken = sum(max(0.0, min(s["end"], submit_s) - max(s["start"], solve_start_s)) for s in segs)
     return {"first_code_s": None if first is None else round(first), "silences": gaps,
             "talk_share": round(min(1.0, spoken / span), 2), "solve_minutes": round(span / 60, 1)}
+
+
+def speech_seconds(text: str, words_per_s: float = 2.5) -> float:
+    """How long speechSynthesis takes to say `text` (≈150 words/min) plus a second of lead-in."""
+    return round(len(text.split()) / words_per_s + 1.0, 1)
+
+
+def drop_overlapping(segments: list[dict], windows: list[list[float]]) -> list[dict]:
+    """Recording segments whose midpoint is inside a window (a push-to-talk clip, or the interviewer
+    speaking through the speakers) are duplicates or not the candidate: drop them."""
+    def inside(s: dict) -> bool:
+        mid = (s["start"] + s["end"]) / 2
+        return any(a <= mid <= b for a, b in windows)
+    return [s for s in segments if not inside(s)]
 
 
 def fmt_ts(sec: float) -> str:

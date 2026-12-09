@@ -39,9 +39,28 @@ class MockMixin:
         raw = load_json(self.paths.company_freq) if self.paths.company_freq.exists() else None
         return heat_mod.compute(raw, dataclasses.replace(HEAT, companies=(company,))).heat
 
+    def _resume_scoring(self, m: dict) -> None:
+        """A mock left in "scoring" by a server restart has no thread: start it again."""
+        if m.get("phase") != "scoring":
+            return
+        with self.mock_lock:
+            if m["id"] in self.scoring:
+                return
+            self.scoring.add(m["id"])
+        threading.Thread(target=self._score_job, args=(m["id"],), daemon=True).start()
+
+    def _score_job(self, mid: str) -> None:
+        try:
+            self._score(mid)
+        finally:
+            with self.mock_lock:
+                self.scoring.discard(mid)
+
     def mock_status(self) -> dict:
         """Mock page / Today card: setup, due, active mock, companies."""
         hist = mock.history(self.paths.mocks)
+        for m in hist:
+            self._resume_scoring(m)
         active = next((m["id"] for m in hist if m["phase"] in ("clarify", "solve", "followup", "scoring")), None)
         missing = list(self.transcriber.missing())
         if not self.paths.lc_dataset.exists():
@@ -140,15 +159,20 @@ class MockMixin:
         return mock.load(self.paths.mocks, mid)
 
     def mock_get(self, mid: str) -> dict:
-        return mock.public(self._mock(mid))
+        m = self._mock(mid)
+        self._resume_scoring(m)
+        return mock.public(m)
 
     def mock_clip(self, mid: str, audio: bytes, ext: str, purpose: str, index: int = 0) -> dict:
         """A push-to-talk clip: transcribe it; a clarify question gets the interviewer's answer."""
         if purpose not in ("clarify", "followup"):
             raise StoreError("purpose must be clarify or followup")
+        allowed = {"clarify": ("clarify", "solve"), "followup": ("followup",)}[purpose]
         with self.mock_lock:
             m = self._mock(mid)
-            t = self._t(m)
+            if m["phase"] not in allowed:
+                raise StoreError(f"can't send a {purpose} clip in the {m['phase']} phase")
+            t = self._t(m)          # arrival = when you stopped talking
         d = mock.mock_dir(self.paths.mocks, mid)
         clip = d / f"clip-{int(t * 10)}.{ext if ext.isalnum() else 'webm'}"
         clip.write_bytes(audio)
@@ -159,17 +183,25 @@ class MockMixin:
         finally:
             clip.unlink(missing_ok=True)
         heard = " ".join(s.text for s in segs).strip()
+        start = max(0.0, round(t - max((s.end for s in segs), default=0.0), 1))   # the clip began this long ago
         out = {"heard": heard}
         if purpose == "clarify" and heard:
-            out["reply"] = llm.interviewer_reply(self._require_cli(), m["company"], m["statement"],
-                                                 m["reference"], m["qa"], heard)
+            out["reply"] = llm.interviewer_reply(self._require_cli(), m["company"], m.get("statement") or m["title"],
+                                                 m.get("reference", ""), m["qa"], heard)
         with self.mock_lock:
             m = self._mock(mid)
-            m["transcript"].append({"start": t, "end": t + max((s.end for s in segs), default=0), "text": heard,
-                                    "who": "candidate"})
+            m["transcript"].append({"start": start, "end": t, "text": heard, "who": "candidate"})
+            # The solve recording also hears this clip and the interviewer's spoken reply (speakers):
+            # those windows are dropped from the recording's transcript in _score.
+            quiet = m.setdefault("quiet", [])
+            quiet.append([start, t])
             if purpose == "clarify" and heard:
-                m["qa"].append({"t": t, "q": heard, "a": out["reply"]})
-                m["transcript"].append({"start": t + 1, "end": t + 1, "text": out["reply"], "who": "interviewer"})
+                t_reply = self._t(m)
+                speak = mock.speech_seconds(out["reply"])
+                m["qa"].append({"t": start, "q": heard, "a": out["reply"]})
+                m["transcript"].append({"start": t_reply, "end": round(t_reply + speak, 1), "text": out["reply"],
+                                        "who": "interviewer"})
+                quiet.append([t_reply, round(t_reply + speak, 1)])
             elif purpose == "followup" and 0 <= index < len(m["followups"]):
                 m["followups"][index]["answer"] = (m["followups"][index].get("answer", "") + " " + heard).strip()
             mock.save(self.paths.mocks, m)
@@ -267,10 +299,11 @@ class MockMixin:
                 raise StoreError("answer the follow-ups first (or submit)")
             m["phase"] = "scoring"
             mock.save(self.paths.mocks, m)
+            self.scoring.add(mid)
         if background:
-            threading.Thread(target=self._score, args=(mid,), daemon=True).start()
+            threading.Thread(target=self._score_job, args=(mid,), daemon=True).start()
         else:
-            self._score(mid)
+            self._score_job(mid)
         return mock.public(self._mock(mid))
 
     def _score(self, mid: str) -> None:
@@ -283,8 +316,9 @@ class MockMixin:
                 continue
             try:
                 off = part["offset"]
-                m["transcript"] += [{"start": round(s.start + off, 1), "end": round(s.end + off, 1), "text": s.text,
-                                     "who": "candidate"} for s in self.transcriber.transcribe(rec)]
+                segs = [{"start": round(s.start + off, 1), "end": round(s.end + off, 1), "text": s.text,
+                         "who": "candidate"} for s in self.transcriber.transcribe(rec)]
+                m["transcript"] += mock.drop_overlapping(segs, m.get("quiet", []))
             except (speech.SpeechError, speech.SpeechUnavailable) as exc:
                 errors.append(f"transcription failed: {exc}")
             if not MOCK.keep_audio:
@@ -315,12 +349,16 @@ class MockMixin:
             report["verdict"] = mock.verdict({a: v["score"] for a, v in sc["axes"].items()})
         except llm.LLMError as exc:
             errors.append(f"scoring failed: {exc}")
-        clean = tests.ran and tests.passed == tests.total and not report["fail_reason"]
+        if tests.ran:
+            solved = tests.passed == tests.total
+        else:                                    # no hidden tests: Claude's reading of the code decides
+            solved = report["axes"] is not None and report["fail_reason"] in ("", "slow")
+        clean = solved and not report["fail_reason"]
         report["log_prefill"] = {
             "name": m["title"], "url": m["url"], "rating": m["rating"], "kind": "core",
             "topics": ["Mock"] + ([SUBPATTERNS[m["sub"]]] if m.get("sub") in SUBPATTERNS else []),
-            "time": round(sig["solve_minutes"]), "solved": bool(tests.ran and tests.passed == tests.total),
-            "wrong": 0, "hint": False, "reason": "" if clean else (report["fail_reason"] or "bugs"),
+            "direct": True, "time": round(sig["solve_minutes"]), "solved": solved,
+            "wrong": 0, "hint": False, "reason": "" if clean else (report["fail_reason"] or ("bugs" if tests.ran else "")),
             "note": f"Mock{(' (' + m['company'] + ')') if m['company'] else ''}: {report['verdict'] or ''} · "
                     + (report["summary"].split(". ")[0] if report["summary"] else "")}
         with self.mock_lock:

@@ -209,7 +209,8 @@ async function showLog() {
   const save = async (fields) => {
     const r = await api("/api/entries", { method: "POST", body: fields });
     render(h("h1", {}, "Log a solve"), savedMessage(r),
-      prefill.name ? h("a", { class: "link secondary", href: "#batch" }, "Back to batch") : null,
+      prefill.name && !(prefill.topics || []).some((t) => t.toLowerCase() === "mock")
+        ? h("a", { class: "link secondary", href: "#batch" }, "Back to batch") : null,
       h("a", { class: "link secondary", href: "#today" }, "Back to Today"),
       h("button", { class: "link secondary", onclick: showLog }, "Log another"));
   };
@@ -217,6 +218,12 @@ async function showLog() {
     render(title, banner || null, entryForm(values, save),
       h("p", { class: "small muted" }, "Check the fields, then save."));
 
+  // A finished mock prefills every field from its report: straight to the form (a free-text
+  // parse would overwrite its topics, incl. "Mock", which readiness criterion 5 counts).
+  if (prefill.direct) {
+    delete prefill.direct;
+    return showForm(prefill, h("p", { class: "notice small muted" }, "Filled from your mock report."));
+  }
   const { available } = await api("/api/llm").catch(() => ({ available: false }));
   if (!available) return showForm(prefill, h("p", { class: "notice small muted" },
     "Claude Code CLI not found — using the form."));

@@ -29,7 +29,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .patterns import PATTERNS
+from .patterns import PATTERNS, is_mock
 
 
 
@@ -167,6 +167,10 @@ def parse_free_text(cli: ClaudeCLI, text: str, prefill: dict | None = None) -> d
     for key in ("rating", "url"):
         if prefill.get(key) not in (None, ""):
             draft[key] = prefill[key]
+    # Meta topics ("Mock") describe HOW it was practised, which free text rarely repeats:
+    # keep them from the prefill (readiness criterion 5 counts entries with topic "Mock").
+    meta = [t for t in prefill.get("topics") or [] if is_mock({"topics": [t]})]
+    draft["topics"] = meta + [t for t in draft["topics"] if t not in meta][:3]
     return draft
 
 
