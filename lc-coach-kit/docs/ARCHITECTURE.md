@@ -18,7 +18,6 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/main.py` | FastAPI routes (thin) + static UI; `create_app(paths)`; `LC_DATA_DIR` env. |
 | `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries). |
 | `app/llm.py` | Claude Code CLI wrapper (`claude -p … --output-format json --json-schema`), bounded digest, free-text parsing, focus picker. |
-| `app/library.py` | User-confirmed, idempotent, atomic append of a reframe to `recognition_library.md`. |
 | `app/tags.py` | Automatic, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
 | `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
 | `app/catalog.py` | LeetCode problem list (difficulty, acceptance, premium, tags) in ~42 paged requests. |
@@ -305,27 +304,10 @@ status. Each screen has one primary action.
   - `GET /api/llm` reports availability.
 - **Cost note:** one call measured ~4–7s. The CLI's default model was used; `LC_CLAUDE_MODEL` overrides it.
 
-## Debrief (`llm.debrief`, `library.py`)
-- **`POST /api/debrief {problem, code, stuck}`:** the prompt contains, in order:
-  - `coaching_method.md` **verbatim**, as the build prompt requires
-  - `recognition_library.md`
-  - the bounded digest
-  - the attempt (inputs capped at 200/2,000/6,000 chars)
-- **Returned fields:** root cause, fix, a one-line signal→technique trigger, bucket
-  (reading/execution/complexity/recognition/knowledge), the matched library entry, and an optional new reframe.
-- **Bucket → `reason` mapping** (used by "log this"): reading→state, execution→bugs, complexity→slow,
-  recognition→pattern. **Decision:** knowledge→pattern, because the log schema has no knowledge tag and a
-  missing technique can't be recognized.
-- **`POST /api/reframe {text}`:** only called when the user clicks "Add to recognition library". It inserts
-  `- <text>` at the end of the `## Signal → reframe` section, keeping the blank line before the next heading.
-  - Duplicates are skipped. The file/section is created when missing.
-  - Text is normalized to a single line of 1–500 chars. Only a leading `- `/`* ` list marker is stripped, never
-    the `**` of bold text.
-  - The write is atomic and keeps file permissions.
-- **UI (Debrief tab):** the problem, where you got stuck, and the code, then **Get debrief**. The results show as
-  sections, with an optional "Add to recognition library" button and a "log this" link that pre-fills the Log form.
-- **Real check:** a debrief of a buggy Distribute Coins attempt took ~20s. It identified the state/invariant root
-  cause, matched the existing "flow toward the root" reframe and noticed the repeat miss from history.
+## Debrief (removed 2026-12-08)
+The paste-code debrief (`POST /api/debrief`, `POST /api/reframe`, `library.py`, the Debrief tab and the log digest
+it used) was removed at the user's request: "it's useless". The private `coaching_method.md` and
+`recognition_library.md` files in `data/` are untouched; nothing in the app reads them any more.
 
 ## Topic tags (`tags.py`)
 - **External call:** automatic (user decision 2026-12-08; it was opt-in before). `Coach.auto_fetch_tags()` starts
