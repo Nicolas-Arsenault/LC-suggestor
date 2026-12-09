@@ -377,6 +377,26 @@ EXPECTED = ExpectedConfig()
 
 
 @dataclass(frozen=True)
+class MockConfig:
+    """Voice mock interviews (app/mock.py, speech.py, runner.py), user decision 2026-12-08.
+    minutes: the round length (auto-submit). followups: spoken follow-up questions after submit.
+    per_week / min_gap_days: "Mock due" on Today. test_timeout: seconds per hidden test.
+    model_file: Whisper model under data/. keep_audio: keep recordings after transcription.
+    recent_patterns: no pattern repeats from this many previous mocks."""
+    minutes: int = 45
+    followups: int = 2
+    per_week: int = 2
+    min_gap_days: int = 2
+    test_timeout: float = 10.0
+    model_file: str = "models/ggml-small.en.bin"
+    keep_audio: bool = False
+    recent_patterns: int = 4
+
+
+MOCK = MockConfig()
+
+
+@dataclass(frozen=True)
 class GoalConfig:
     """Long-term goal (user, 2026-12-08): interview-type problems up to 1800–2000, the hard end
     of big-tech loops. Reached when the band's top (the passing bar) is >= target_high."""

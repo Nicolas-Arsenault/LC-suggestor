@@ -27,6 +27,8 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/classify.py` | Claude CLI classifies problems into (pattern, subpattern), cached; background job. |
 | `app/coverage.py` | Key subpatterns (by heat), coverage from cold-clean on-time solves, focus targets, maintenance. |
 | `app/expected.py` | Expected readiness (share of recent big-tech questions you'd clean-solve) and per-pattern gains that drive focus. |
+| `app/runner.py` | Runs a LeetCode-style Python solution against hidden tests in a subprocess (mock reports only). |
+| `app/speech.py` | Local speech-to-text for mocks: ffmpeg + whisper.cpp; audio stays on the Mac. |
 | `app/lc_profile.py` | Imports the problems you've solved on LeetCode (session cookie, never stored) into `data/lc_solved.json`, as light rating evidence. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
@@ -518,6 +520,32 @@ This turns that goal into one number, and focus picks the pattern that raises it
   - The learner model is made up. Only the ordering of the strategies is meaningful, not the absolute numbers.
   - The coach serves problems ~+106 above the true level at the start. Its pattern ratings start at the band
     floor and only learn the real level from your results.
+## Mock interviews: runner and speech (`runner.py`, `speech.py`)
+User decisions 2026-12-08:
+- **Code:** like a real round, the mock never runs your code. Hidden tests run only after submit, for the report.
+- **Speech:** local Whisper, so audio never leaves the Mac.
+
+**Runner** (`runner.py`):
+- **Input:** a `class Solution` method called as `Solution().<method>(*args)` with JSON args.
+  `ListNode` / `TreeNode` parameters and returns are converted from and to LeetCode's list forms, detected from
+  the type hints.
+- **Isolation:** each test runs in a separate `python3 -I` process, in a fresh temp dir with no environment
+  variables and a 10 s timeout (`MockConfig.test_timeout`). This guards against hangs and accidents. It is **not**
+  a security sandbox: only your code and the CLI's reference solution run.
+- **Expected outputs:** come from running the CLI's reference solution on the test inputs. Inputs it fails on are
+  dropped, so Claude never states an expected output directly.
+- **Comparison:** exact JSON, `any_order` for list results, floats within 1e-5.
+- **Not run:** design problems (no `class Solution`).
+
+**Speech** (`speech.py`):
+- **Pipeline:** `ffmpeg` (browser webm → 16 kHz mono wav), then `whisper-cli -m data/models/ggml-small.en.bin -oj`,
+  giving timestamped segments.
+- **Setup:** `brew install whisper-cpp`, then `python -m app.speech --install-model` (~466 MB from Hugging Face).
+  `python -m app.speech` reports what's missing.
+- **Model choice:** `small.en` over `base.en`, for better recognition of technical words.
+- **Cleanup:** temporary wav/json files are deleted. Recordings are deleted after transcription unless
+  `MockConfig.keep_audio`.
+
 ## LeetCode history import (`lc_profile.py`)
 **Why (user, 2026-12-08):** the log only covers practice since the app. Earlier LeetCode solves show which patterns
 you've already touched.

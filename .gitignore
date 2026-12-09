@@ -19,3 +19,5 @@ __pycache__/
 
 # Browser-automation artifacts
 .playwright-mcp/
+lc-coach-kit/data/mocks/
+lc-coach-kit/data/models/
