@@ -116,3 +116,22 @@ def test_quality_and_recent_boost():
     assert q["per_company"]["Google"] == {"posts": 2, "coding": 2, "mapped": 2}
     reps = R.by_slug(doc)["lru-cache"]
     assert R.recent_count(reps, TODAY) == 1 and R.recent_count(reps, TODAY, "Amazon") == 0   # Jan is > 180 days
+
+
+def test_save_merges_with_another_miner(tmp_path):
+    """Bug: two miners (the app's job + a manual run) overwrote each other's posts and extractions."""
+    path = tmp_path / "r.json"
+    other = {"fetched": "2026-12-01", "posts": {
+        "1": {"company": "Google", "date": "2026-12-01", "title": "", "content": "", "extracted": [{"slug": "x"}]},
+        "2": {"company": "Google", "date": "2026-12-01", "title": "", "content": "", "extracted": None}}}
+    path.write_text(json.dumps(other))
+    m = R.ReportMiner(path, COMPANIES, today=lambda: TODAY)
+    mine = {"fetched": "2026-12-08", "posts": {
+        "1": {"company": "Google", "date": "2026-12-01", "title": "", "content": "", "extracted": None},
+        "2": {"company": "Google", "date": "2026-12-01", "title": "", "content": "", "extracted": []},
+        "3": {"company": "Amazon", "date": "2026-12-02", "title": "", "content": "", "extracted": None}}}
+    m._save(mine)
+    doc = json.loads(path.read_text())
+    assert doc["posts"]["1"]["extracted"] == [{"slug": "x"}]     # theirs kept
+    assert doc["posts"]["2"]["extracted"] == [] and "3" in doc["posts"] and doc["fetched"] == "2026-12-08"
+    assert mine["posts"]["1"]["extracted"] == [{"slug": "x"}]    # and this miner won't redo it

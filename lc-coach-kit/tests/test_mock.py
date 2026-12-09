@@ -298,3 +298,91 @@ def test_prefill_without_tests_uses_claudes_verdict(coach):
         DATASET["add-two"]["asserts"] = saved
     assert r["tests"]["ran"] is False
     assert r["log_prefill"]["solved"] is True and r["log_prefill"]["reason"] == ""
+
+
+def _only_problem(coach, slug, title):
+    """Make `slug` the only candidate: rated, asked by Google, NOT in LeetCodeDataset."""
+    coach.paths.ratings.write_text(json.dumps([{"rating": 1650, "title": title, "slug": slug}]))
+    coach.paths.company_freq.write_text(json.dumps({"fetched": "2026-12-08", "problems": {
+        slug: {"difficulty": "MEDIUM", "topics": ["design"], "freq": {"Google": {"30d": 80}}}}}))
+    coach.paths.lc_dataset.write_text(json.dumps({"problems": {}}))
+    coach.paths.interview_reports.write_text(json.dumps({"fetched": "2026-12-08", "posts": {}}))
+    from app.patterns import RatingsIndex
+    coach.base_index = RatingsIndex.load(coach.paths.ratings)   # loaded once at Coach creation
+    coach._mtime_cache.clear()
+    coach._heat_cache = None
+
+
+def test_design_problem_outside_the_dataset_is_mocked(coach, monkeypatch):
+    """Gap: design problems (LRU Cache, …) weren't in LeetCodeDataset, so mocks never picked them."""
+    from app import statement
+    _only_problem(coach, "lru-cache", "LRU Cache")
+    monkeypatch.setattr(coach, "_fetch_statement",
+                        lambda slug: statement.Statement("Design an LRU cache.", "class LRUCache:\n", False))
+    m = coach.mock_start()
+    assert m["slug"] == "lru-cache" and m["statement"] == "Design an LRU cache." and m["has_tests"] is False
+    coach.mock_submit(m["id"], "class LRUCache:\n    pass\n")
+    r = coach.mock_finish(m["id"], background=False)["report"]
+    assert r["tests"]["ran"] is False and "judge correctness by reading the code" in coach.cli.prompts[-1]
+
+
+def test_premium_problem_without_statement(coach, monkeypatch):
+    """Premium (user has LeetCode Premium): no statement without a login → read it on LeetCode;
+    the CLI is told which exact problem it is."""
+    from app import statement
+    _only_problem(coach, "max-stack", "Max Stack")
+    monkeypatch.setattr(coach, "_fetch_statement", lambda slug: statement.Statement(None, "", True))
+    m = coach.mock_start()
+    assert m["slug"] == "max-stack" and m["statement"] == ""
+    coach.mock_clip(m["id"], b"a", "webm", "clarify")
+    assert 'LeetCode problem "Max Stack"' in coach.cli.prompts[-1]
+
+
+def test_statement_html_to_text_and_fetch():
+    from app import statement
+    t = statement.html_to_text("<p>Given <code>nums</code>, return x<sup>2</sup>.</p><pre>Input: [1, 2]\n"
+                               "Output: 3</pre><ul><li>1 &lt;= n</li></ul>")
+    assert t == "Given nums, return x^2.\n\nInput: [1, 2]\nOutput: 3\n\n- 1 <= n"
+
+    def post(url, body, headers, timeout):
+        return {"data": {"question": {"isPaidOnly": True, "content": None, "codeSnippets": None}}}
+    assert statement.fetch("max-stack", post) == statement.Statement(None, "", True)
+
+
+def test_human_mock_counts_and_skip_week(coach):
+    """User, 2026-12-08: the AI mock is optional; a mock with a person counts the same way."""
+    assert coach.mock_status()["due"]["due"] is True
+    h = coach.mock_log_human({"company": "Google", "title": "LRU Cache", "url": "https://leetcode.com/problems/lru-cache/",
+                              "scores": {"communication": 3, "problem_solving": 3, "coding": 4, "verification": 2},
+                              "notes": "Missed the eviction edge case."})
+    assert h["kind"] == "human" and h["report"]["verdict"] == "hire"           # computed from 4 scores
+    assert h["log_prefill"]["topics"] == ["Mock"] and h["log_prefill"]["direct"] is True
+    st = coach.mock_status()
+    assert st["due"]["this_week"] == 1 and st["due"]["due"] is False and st["active"] is None
+    hist = coach.mock_history()
+    assert hist[0]["kind"] == "human" and hist[0]["scores"]["coding"] == 4 and hist[0]["tests"] == "—"
+    # partial scores + the interviewer's own verdict; no problem named → no log prefill
+    h2 = coach.mock_log_human({"date": "2026-12-01", "scores": {"coding": 2}, "verdict": "lean no hire"})
+    assert h2["report"]["verdict"] == "lean no hire" and "log_prefill" not in h2
+    with pytest.raises(StoreError):
+        coach.mock_log_human({"scores": {"coding": 7}})
+    with pytest.raises(StoreError):
+        coach.mock_log_human({"company": "Initech"})
+
+
+def test_skip_week_hides_the_suggestion(coach):
+    assert coach.mock_status()["due"]["due"] is True
+    st = coach.mock_skip_week()
+    assert st["due"]["due"] is False and st["due"]["skipped"] is True
+    coach._clock["t"] = datetime(2026, 12, 14, 9, 0, 0)        # next ISO week
+    assert coach.mock_status()["due"]["due"] is True
+    assert coach.mock_history() == []                          # the skips file isn't a mock
+
+
+def test_api_human_and_skip(coach):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    c = TestClient(create_app(coach=coach))
+    assert c.post("/api/mock/skip-week").json()["due"]["skipped"] is True
+    assert c.post("/api/mock/human", json={"title": "X", "scores": {"coding": 9}}).status_code == 422
+    assert c.post("/api/mock/human", json={"title": "X"}).json()["kind"] == "human"

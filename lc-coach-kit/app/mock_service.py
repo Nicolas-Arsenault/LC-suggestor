@@ -14,7 +14,8 @@ from pathlib import Path
 
 from . import batch as batch_mod
 from . import heat as heat_mod
-from . import lcdataset, llm, mock, reports, runner, speech
+from . import lcdataset, llm, mock, reports, runner, speech, statement
+from .tags import TagFetchError
 from .config import HEAT, MOCK
 from .patterns import PATTERNS, core_patterns
 from .store import StoreError, load_json
@@ -63,13 +64,47 @@ class MockMixin:
             self._resume_scoring(m)
         active = next((m["id"] for m in hist if m["phase"] in ("clarify", "solve", "followup", "scoring")), None)
         missing = list(self.transcriber.missing())
-        if not self.paths.lc_dataset.exists():
-            missing.append("the LeetCode dataset (python -m app.lcdataset)")
+        # The LeetCode dataset is optional: without it mocks still run, just without hidden tests.
         if not self.llm_available():
             missing.append("the Claude Code CLI")
-        return {"missing": missing, "due": mock.due(hist, self.today().isoformat()), "active": active,
+        return {"missing": missing, "due": mock.due(hist, self.today().isoformat(), skipped=self._skipped_weeks()), "active": active,
                 "companies": list(HEAT.companies), "minutes": MOCK.minutes, "followups": MOCK.followups,
+                "axes": list(mock.AXES), "verdicts": [v for v in mock.HUMAN_VERDICTS if v],
                 "reports": self.reports_status()}
+
+    # ---------- optional: skip a week, human mocks ----------
+    def _skips_path(self) -> Path:
+        return self.paths.mocks / "skipped_weeks.json"
+
+    def _skipped_weeks(self) -> set[str]:
+        p = self._skips_path()
+        return set(load_json(p)) if p.exists() else set()
+
+    def mock_skip_week(self) -> dict:
+        """Hide this week's "Mock due" suggestion (mocks are optional)."""
+        from .store import save_json_atomic
+        with self.mock_lock:
+            weeks = self._skipped_weeks() | {mock.week_key(self.today())}
+            self.paths.mocks.mkdir(parents=True, exist_ok=True)
+            save_json_atomic(self._skips_path(), sorted(weeks))
+        return self.mock_status()
+
+    def mock_log_human(self, fields: dict) -> dict:
+        """Record a mock done with a person; counts like an AI mock (cadence, history, graphs).
+        Returns the record plus a log prefill when a problem was named."""
+        try:
+            m = mock.human_record(fields, mock.new_id(), self.now_ms(), self.today().isoformat(), HEAT.companies)
+        except (TypeError, ValueError) as exc:
+            raise StoreError(str(exc)) from exc
+        with self.mock_lock:
+            mock.save(self.paths.mocks, m)
+        out = mock.public(m)
+        if fields.get("title"):
+            out["log_prefill"] = {"name": m["title"], "url": m["url"], "rating": m["rating"] or "", "kind": "core",
+                                  "topics": ["Mock"], "date": m["date"], "direct": True,
+                                  "note": f"Human mock{(' (' + m['company'] + ')') if m['company'] else ''}"
+                                          + (f": {m['report']['verdict']}" if m["report"]["verdict"] else "")}
+        return out
 
     def reports_status(self) -> dict:
         doc = self._reports_doc()
@@ -94,25 +129,46 @@ class MockMixin:
 
     # ---------- start ----------
     def _mock_candidates(self, company: str) -> list[mock.Candidate]:
+        """The batch pool (user, 2026-12-08: mocks use the same problems as batches): every rated
+        problem big tech asked (heat) or that an interview report names, premium and design included.
+        LeetCodeDataset only adds hidden tests when it has the problem."""
         log = self._log()
         state = self._state(log)
         ds, index, cat, classes, tags_ = self._dataset(), self.index, self._catalog(), self._classes(), self._tags()
         hot = self._company_heat(company)
+        heat_diff = self._heat()[0].difficulty
         rep = reports.by_slug(self._reports_doc())
         excluded = batch_mod.excluded_slugs(log["entries"], state, self._coach(), index)
         excluded |= set(self._solved_doc()["solved"]) | {m["slug"] for m in mock.history(self.paths.mocks) if m["phase"] == "done"}
         out = []
-        for slug, p in ds.items():
+        for slug in set(hot) | set(rep):
             item = index.by_slug.get(slug)
-            if not item or slug in excluded or str(cat.get(slug, {}).get("paid")) == "True":
+            if not item or slug in excluded:
                 continue
             if not batch_mod.is_interview_class(slug, item["title"], tags_):
                 continue
+            diff = (ds.get(slug, {}).get("difficulty") or cat.get(slug, {}).get("difficulty")
+                    or heat_diff.get(slug, "")).title()
             pairs = classes.get(slug) or [(next(iter(batch_mod.patterns_of(slug, tags_, classes) or []), None), None)]
             n_rep = reports.recent_count(rep.get(slug, []), self.today(), company)
-            out.append(mock.Candidate(slug, item["title"], float(item["rating"]), p["difficulty"],
+            out.append(mock.Candidate(slug, item["title"], float(item["rating"]), diff,
                                       hot.get(slug, 0.0), n_rep, pairs[0][0], pairs[0][1]))
         return out
+
+    def _fetch_statement(self, slug: str) -> statement.Statement:
+        """Statement for a problem LeetCodeDataset doesn't have (network; replaced in tests)."""
+        try:
+            return statement.fetch(slug)
+        except (TagFetchError, OSError, ValueError):
+            return statement.Statement(None, "", False)
+
+    @staticmethod
+    def _cli_statement(m: dict) -> str:
+        """What the CLI is told about the problem: the statement, or (premium / unavailable) the
+        exact LeetCode problem to recall."""
+        return m.get("statement") or (
+            f'LeetCode problem "{m["title"]}" ({m["url"]}). Its statement isn\'t available here (premium): '
+            "use your knowledge of this exact LeetCode problem.")
 
     def mock_start(self, company: str = "", seed: int | None = None) -> dict:
         status = self.mock_status()
@@ -134,7 +190,11 @@ class MockMixin:
                                    random.Random(seed))
         if pick is None:
             raise StoreError("no mock problem fits your band right now")
-        p = self._dataset()[pick.slug]
+        p = self._dataset().get(pick.slug)
+        if p is None:                       # not in the dataset: statement from LeetCode, no hidden tests
+            st = self._fetch_statement(pick.slug)
+            p = {"description": st.text or "", "starter": st.starter, "reference": "", "header": "",
+                 "entry": "", "asserts": []}
         reported = [r for r in reports.by_slug(self._reports_doc()).get(pick.slug, [])
                     if not company or r["company"] == company]
         who = f" at {company}" if company else ""
@@ -142,6 +202,7 @@ class MockMixin:
              "company": company, "slug": pick.slug, "title": pick.title, "rating": round(pick.rating),
              "url": f"https://leetcode.com/problems/{pick.slug}/", "pattern": pick.pattern, "sub": pick.sub,
              "phase": "clarify", "statement": p["description"], "starter": p["starter"],
+             "has_tests": bool(p["asserts"]),
              "reference": p["reference"], "header": p["header"], "entry": p["entry"], "asserts": p["asserts"],
              "intro": (f"Hi, I'll be your interviewer{who} today. The problem is on your screen. Take a minute to "
                        "read it, ask me any clarifying questions, and talk me through your approach before you code."),
@@ -185,7 +246,7 @@ class MockMixin:
         start = max(0.0, round(t - max((s.end for s in segs), default=0.0), 1))   # the clip began this long ago
         out = {"heard": heard}
         if purpose == "clarify" and heard:
-            out["reply"] = llm.interviewer_reply(self._require_cli(), m["company"], m.get("statement") or m["title"],
+            out["reply"] = llm.interviewer_reply(self._require_cli(), m["company"], self._cli_statement(m),
                                                  m.get("reference", ""), m["qa"], heard)
         with self.mock_lock:
             m = self._mock(mid)
@@ -270,7 +331,7 @@ class MockMixin:
             m["snapshots"].append({"t": m["submitted_s"], "code": code[:20000]})
             mock.save(self.paths.mocks, m)
         try:
-            fus = llm.mock_followups(self._require_cli(), m["company"], m["statement"], code, m["reported"],
+            fus = llm.mock_followups(self._require_cli(), m["company"], self._cli_statement(m), code, m["reported"],
                                      self._followup_context(m), MOCK.followups)
         except llm.LLMError as exc:
             fus, m["error"] = [], f"follow-ups unavailable: {exc}"
@@ -329,7 +390,8 @@ class MockMixin:
         fails = [r for r in tests.results if not r.passed][:3]
         tests_txt = (f"{tests.passed}/{tests.total} passed" + (
             "; failing examples: " + " | ".join(f"{r.args[0][:160]} → {r.error}" for r in fails) if fails else "")
-            if tests.ran else f"not run ({tests.reason})")
+            if tests.ran else "none available for this problem: judge correctness by reading the code "
+                              "(trace it on the examples and edge cases); don't assume it passes")
         sig_txt = (f"solve time {sig['solve_minutes']} min; first code at "
                    f"{mock.fmt_ts(sig['first_code_s']) if sig['first_code_s'] is not None else 'never'}; "
                    f"spoke {round(sig['talk_share'] * 100)}% of the solve time; silences ≥ 60 s: "
@@ -341,7 +403,7 @@ class MockMixin:
                   "top_fixes": [], "fail_reason": ""}
         try:
             rubric = RUBRIC.read_text() if RUBRIC.exists() else ""
-            sc = llm.score_mock(self._require_cli(), rubric, m["company"], m["statement"],
+            sc = llm.score_mock(self._require_cli(), rubric, m["company"], self._cli_statement(m),
                                 mock.transcript_text(m["transcript"]), timeline, m["final_code"], tests_txt,
                                 fu_txt, sig_txt)
             report.update(sc)
@@ -373,8 +435,8 @@ class MockMixin:
             if m["phase"] != "done" or not m.get("report"):
                 continue
             r = m["report"]
-            out.append({"id": m["id"], "date": m["date"], "company": m["company"], "title": m["title"],
-                        "rating": m["rating"], "verdict": r.get("verdict"),
+            out.append({"id": m["id"], "kind": m.get("kind", "ai"), "date": m["date"], "company": m["company"],
+                        "title": m["title"], "rating": m["rating"], "verdict": r.get("verdict"),
                         "scores": {a: v["score"] for a, v in (r.get("axes") or {}).items()},
                         "tests": f"{r['tests']['passed']}/{r['tests']['total']}" if r["tests"]["ran"] else "—"})
         return out

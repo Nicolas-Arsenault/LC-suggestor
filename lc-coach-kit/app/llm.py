@@ -346,8 +346,7 @@ If the question isn't clear (speech-to-text may garble words), ask them to rephr
 Problem:
 {statement[:6000]}
 
-(Private, for answering accurately only: a reference solution)
-{reference[:3000]}
+{"(Private, for answering accurately only: a reference solution)" + chr(10) + reference[:3000] if reference else ""}
 
 Conversation so far:
 {hist or "(none)"}

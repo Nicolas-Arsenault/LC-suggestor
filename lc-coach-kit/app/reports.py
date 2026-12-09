@@ -170,8 +170,19 @@ class ReportMiner:
         return True
 
     def _save(self, doc: dict) -> None:
+        """Merge into the file as it is NOW, never overwrite it: another miner (the app's weekly job
+        and a manual run) may have added posts or extractions since this one loaded it."""
         with self._lock:
-            save_json_atomic(self.path, doc)
+            cur = load(self.path)
+            for tid, p in doc["posts"].items():
+                old = cur["posts"].get(tid)
+                if old is None or (old.get("extracted") is None and p.get("extracted") is not None):
+                    cur["posts"][tid] = p
+            for tid, p in cur["posts"].items():          # pick up the other miner's work too
+                if tid not in doc["posts"] or (doc["posts"][tid].get("extracted") is None and p.get("extracted") is not None):
+                    doc["posts"][tid] = p
+            cur["fetched"] = max(filter(None, [cur.get("fetched"), doc.get("fetched")]), default=None)
+            save_json_atomic(self.path, cur)
 
     def _list(self, known: set[str]) -> list[dict]:
         """New big-tech posts from every source (see module doc), deduped by topic id."""
@@ -249,7 +260,10 @@ class ReportMiner:
         streak = 0
         for i in range(0, len(todo), CHUNK):
             chunk = [{"topic": t, "company": doc["posts"][t]["company"], "title": doc["posts"][t]["title"],
-                      "content": doc["posts"][t]["content"]} for t in todo[i:i + CHUNK]]
+                      "content": doc["posts"][t]["content"]} for t in todo[i:i + CHUNK]
+                     if doc["posts"][t].get("extracted") is None]     # another miner may have done it
+            if not chunk:
+                continue
             try:
                 got = extract(chunk)
                 streak = 0
