@@ -82,6 +82,11 @@ class DataPaths:
         return self.data_dir / "lc_catalog.json"
 
     @property
+    def solved(self) -> Path:
+        """Problems solved on LeetCode, imported from your profile (app/lc_profile.py); git-ignored."""
+        return self.data_dir / "lc_solved.json"
+
+    @property
     def classifications(self) -> Path:
         """Problem → subpattern classification cache (app/classify.py); git-ignored."""
         return self.data_dir / "classifications.json"
@@ -120,6 +125,16 @@ class SkillConfig:
     over_time_score: float = 0.75
     # How the problem felt (user decision 2026-12-08, entry field `felt`): multiplies the score, so a
     # shaky solve moves the rating (and the band solve rate) less. "" = not given.
+    # Imported LeetCode solves (lc_profile.py, user decision 2026-12-08: "light evidence"): each
+    # counts as score import_score (solved, cleanliness unknown) with weight
+    # import_weight × 0.5^(age / import_half_life_days); no date → import_undated_age_days old.
+    # A pattern's import weight is capped at import_cap pseudo-attempts. Imports never count as
+    # attempts (passing still needs min_attempts logged ones), coverage or band evidence.
+    import_score: float = 0.75
+    import_weight: float = 0.2
+    import_half_life_days: int = 365
+    import_undated_age_days: int = 730
+    import_cap: float = 3.0
     felt_factor: tuple[tuple[str, float], ...] = (("", 1.0), ("easy", 1.0), ("ok", 1.0),
                                                    ("hard", 0.9), ("struggled", 0.8))
     target_minutes_low: int = 20

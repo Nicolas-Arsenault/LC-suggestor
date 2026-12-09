@@ -234,3 +234,30 @@ def test_felt_round_trips_and_is_validated(client):
     assert r.status_code == 201 and r.json()["entry"]["felt"] == "struggled"
     bad = client.post("/api/entries", json={"name": "Problem 152", "solved": True, "felt": "meh"})
     assert bad.status_code == 422                       # StoreError → 422, like other invalid fields
+
+
+# ---------- LeetCode history import (lc_profile.py) ----------
+
+def test_import_view_dedupes_against_the_log(client, paths):
+    solved = {"happy-students": {"ts": None}, "p150": {"ts": None}, "unknown-slug": {"ts": None}}
+    paths.solved.write_text(json.dumps({"fetched": "2026-12-20", "solved": solved}))
+    i = client.get("/api/import-profile").json()
+    assert i["count"] == 3 and i["in_log"] == 1 and i["fetched"] == "2026-12-20"
+    assert i["weighed"] <= 1                       # the log wins; unknown slugs can't be weighed
+    assert client.get("/api/progress").json()["imported"]["count"] == 3
+
+
+def test_import_needs_both_cookies_and_never_echoes_them(client, paths):
+    r = client.post("/api/import-profile", json={"session": "", "csrf": "x"})
+    assert r.status_code == 422 and "paste both" in r.json()["detail"]
+    from app import lc_profile
+    pages = {"data": {"userProgressQuestionList": {"totalNum": 1, "questions": [
+        {"titleSlug": "p150", "lastSubmittedAt": "1700000000"}]}}}
+    coach = Coach(paths, clock=lambda: NOW)
+    coach.importer.post = lambda *a: pages
+    c2 = TestClient(create_app(coach=coach))
+    r = c2.post("/api/import-profile", json={"session": "SECRET-S", "csrf": "SECRET-C"})
+    assert r.status_code == 200 and "SECRET" not in r.text
+    coach.importer.join(5)
+    assert "SECRET" not in paths.solved.read_text()
+    assert c2.get("/api/import-profile").json()["count"] == 1

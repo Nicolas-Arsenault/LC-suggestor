@@ -130,6 +130,19 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
             raise HTTPException(409, "a tag fetch is already running")
         return out
 
+    @app.get("/api/import-profile")
+    def import_profile_status() -> dict:
+        return guard(coach.imported_view)
+
+    @app.post("/api/import-profile")
+    def import_profile(body: dict[str, Any] = Body(...)) -> dict:
+        """Import your LeetCode solved problems. The cookies are used for this import only: never
+        stored, logged or echoed back (lc_profile.py). 409 if an import is running."""
+        out = guard(coach.start_profile_import, str(body.get("session", "")), str(body.get("csrf", "")))
+        if not out["started"]:
+            raise HTTPException(409, "an import is already running")
+        return out
+
     @app.post("/api/import")
     def import_log(doc: dict[str, Any] = Body(...)) -> dict:
         return guard(coach.import_log, doc)

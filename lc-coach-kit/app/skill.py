@@ -20,7 +20,7 @@ until it passes; a passing pattern that decays becomes a candidate again.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime
 
 from typing import Callable
 
@@ -128,7 +128,8 @@ def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today:
                   cfg: SkillConfig = SKILL, freq: Freq | None = None,
                   estimated: Callable[[dict], tuple[float, float] | None] | None = None,
                   patterns_of: Callable[[dict], list[str]] | None = None,
-                  missing: dict[str, list[str]] | None = None) -> dict[str, PatternSkill]:
+                  missing: dict[str, list[str]] | None = None,
+                  imported: list[tuple[float, int | None, list[str]]] | None = None) -> dict[str, PatternSkill]:
     """Rate every pattern (all keys except "other") for `band`. Pure.
 
     Entries before `baseline_ts` count with history_weight; redo/drill with redo_weight.
@@ -140,6 +141,9 @@ def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today:
     Scores are time-aware (outcome_score with the problem's rating).
     `missing` = pattern → key subpatterns not covered (coverage.py): such a pattern isn't passing,
     and its focus priority uses ≥ coverage_gap_per_sub points per missing subpattern.
+    `imported` = (rating, solved ts | None, patterns) per LeetCode solve NOT in the log
+    (lc_profile.py): light evidence (SkillConfig.import_*), capped per pattern, never counted
+    in `attempts`, so it can lift an untested pattern off the prior but can't make it pass.
     """
     missing = missing or {}
     low, high = band
@@ -164,11 +168,23 @@ def rate_patterns(entries: list[dict], baseline_ts: int, band: list[int], today:
             if p in samples:
                 samples[p].append((w, float(r), sc))
                 counts[p] += 1
+    logged = {p: list(smp) for p, smp in samples.items()}  # stats below use logged attempts only
+    imp: dict[str, list[tuple[float, float, float]]] = {}
+    for r, ts, pats in imported or []:
+        age = ((today - datetime.fromtimestamp(ts / 1000).date()).days if ts else cfg.import_undated_age_days)
+        w = cfg.import_weight * 0.5 ** (max(0, age) / cfg.import_half_life_days)
+        for p in pats:
+            if p in samples:
+                imp.setdefault(p, []).append((w, float(r), cfg.import_score))
+    for p, smp in imp.items():
+        total = sum(w for w, _, _ in smp)
+        scale = min(1.0, cfg.import_cap / total) if total else 0.0
+        samples[p].extend((w * scale, r, sc) for w, r, sc in smp)
     out: dict[str, PatternSkill] = {}
     for p, smp in samples.items():
         rating = solve_rating(smp, float(low), cfg)
-        wn = sum(w for w, _, _ in smp)
-        fail = (sum(w * (1 - sc) for w, _, sc in smp) / wn) if wn else None
+        wn = sum(w for w, _, _ in logged[p])
+        fail = (sum(w * (1 - sc) for w, _, sc in logged[p]) / wn) if wn else None
         miss = list(missing.get(p, []))
         passing = rating >= high and counts[p] >= cfg.min_attempts and not miss
         gap = 0.0 if passing else max(0.0, high - rating)

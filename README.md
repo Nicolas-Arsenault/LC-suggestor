@@ -92,6 +92,12 @@ would raise that number most.
 subpattern. Each batch also includes one new problem from your newest weak spot (a recent miss or struggle):
 easier if you didn't recognise the pattern, the same level if it was bugs or speed.
 
+**Import your LeetCode history:** on Progress → *Import LeetCode history*, paste your `LEETCODE_SESSION` and
+`csrftoken` cookies (DevTools → Application → Cookies → leetcode.com). They're your login, so they're used for that
+import only and never saved. Every problem you've solved counts as light evidence: it gives untested patterns a
+starting rating instead of the band floor, but never counts as an attempt, coverage or toward the bar. Duplicates
+of logged problems are ignored.
+
 **Does it work?** `tools/simulate.py` runs a synthetic learner for 120 days. The coach leads simpler strategies for
 the first ~90 days, then random hot problems catch up (25.6% vs 26.6% at day 120). Details and caveats are in
 ARCHITECTURE.md. Premium-only problems are served (`BatchConfig.serve_premium`).
@@ -142,6 +148,7 @@ All milestones so far are built:
 20. expected readiness (% of big-tech questions you'd clean-solve) drives focus
 21. simulation; rating-based band lowering; focus blocks
 22. band raises on recent solve rate; "felt" field; weakness slot
+23. import LeetCode solved history (light evidence)
 
 ## Daily use
 1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.
