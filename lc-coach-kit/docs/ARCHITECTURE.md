@@ -780,6 +780,32 @@ you've already touched.
   premium-only problems (catalog `paid` flag).
 - **Progress** shows `N contest-rated + M estimated (~), K refined by Claude`, plus the refinement progress.
 
+**Why the gap can't be closed with existing data (investigated 2026-12-08).** 66.8% of the 1600–2000 interview
+weight relies on these estimates. Every public LeetCode rating (zerotrac, clist.by, and the apps built on them) is
+derived from contest results. Unrated Medium/Hard interview weight by problem number:
+- **#1–389, 78%** (LRU Cache, Number of Islands, …): these predate LeetCode's rated contests (Aug 2016). No rating
+  exists for them anywhere.
+- **#390–745, 20%:** partly 2016–2017 contest problems that zerotrac skips.
+- **#746+, 3%.**
+
+Claude is off by about 7 on older rated problems, but only because it memorized zerotrac. On problems newer than
+its training it's off by ±151, which is the honest proxy for the classics.
+
+**Possible improvements (measured, not built; user: "for now it's ok", 2026-12-08):**
+1. **Richer data model.**
+   - Today the model is `a + b·logit(acceptance)` per difficulty.
+   - Adding tags, log submissions, likes, like ratio and premium status (ridge regression) cut the 5-fold
+     cross-validated error from ±157 to **±141**, and from ±160 to ±144 on the oldest rated problems (#< 1300).
+   - The ratings of each problem's "similar" problems added nothing beyond tags, since only 31% of unrated
+     problems have a rated similar one.
+   - The 60-problem calibration needs re-running (~60 CLI calls) to measure the new blend, which should beat ±130.
+   - The experiment needs numpy; the app doesn't depend on it, so the fit would be written in pure Python.
+2. **clist.by contest ratings for #390–745** (up to 20% of the unrated weight). This needs a free clist.by account
+   and API key (env var, never committed). Unverified: how many of those problems clist actually rates.
+3. **Learn from your results.** Nudge an estimated problem's rating, Elo-style and small, after each attempt. This
+   only sharpens problems you actually do.
+
+
 ## Readiness (`readiness.py`) — SPEC finish line
 Only live entries count. Thresholds are in `config.ReadinessConfig`.
 | # | Criterion | Met when |
