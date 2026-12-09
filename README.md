@@ -25,7 +25,7 @@ refreshes them monthly, together with LeetCode's public problem list. Everything
 - picks daily batches of problems
 - rates each pattern and keeps you on the one that matters most for interviews
 - schedules spaced re-solves of your misses
-- runs AI debriefs (optional, via the Claude Code CLI)
+- parses your plain-words solve reports into log entries (optional, via the Claude Code CLI)
 
 ## Privacy: what is (not) in this repo
 The repo is public. Personal data and the original coaching-kit prompts are **git-ignored**
@@ -133,7 +133,7 @@ All milestones so far are built:
 5. batches
 6. API + UI
 7. Claude CLI
-8. debrief
+8. debrief (removed 2026-12-08)
 9. topic tags
 10. readiness + markdown mirror
 11. pattern ratings (replace "graduated": continuous, interview-weighted focus)
@@ -156,8 +156,7 @@ All milestones so far are built:
 2. Solve cold, using the pre-code gate and the trace ritual (shown under the batch).
 3. **Log** from a batch row. Describe it in plain words (the CLI fills the form) or *enter manually*, then **Save**.
    On a miss the re-solve is scheduled (3d → 7d → 16d).
-4. Stuck? **Debrief**: paste your code and where you got stuck. Optionally add the new reframe to your library.
-5. **Progress**: readiness checklist, pattern ratings, weaknesses, queue, entries (edit/delete),
+4. **Progress**: readiness checklist, pattern ratings, weaknesses, queue, entries (edit/delete),
    and topic tag status.
 
 **How focus and band move.** Every pattern has a rating on the problem-rating scale, from your results

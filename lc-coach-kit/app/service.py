@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import catalog, classify, coverage, dashboard_md, expected, lc_profile, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
+from . import catalog, classify, coverage, dashboard_md, expected, lc_profile, decisions, estimate, heat, llm, queue, readiness, stats, store, tags
 from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, core_patterns, normalize_slug, patterns_for_entry
 from .taxonomy import SUBPATTERNS, TAXONOMY, explicit_pairs
@@ -370,14 +370,6 @@ class Coach:
             raise llm.LLMError("Claude Code CLI not available — use the form.")
         return self.cli
 
-    def digest(self) -> str:
-        """Bounded context for CLI calls (never the full log/ratings)."""
-        log = self._log()
-        state = self._state(log)
-        due = queue.due_items(self._queue(log), self.today())
-        return llm.build_digest(log["entries"], stats.live_entries(log), state, due, self.today(),
-                                skills=self._evaluate(log, state).skills)
-
     def _cli_focus_picker(self, candidates: list[dict], focus: str, k: int) -> list[str]:
         if not self.llm_available():
             return []
@@ -387,24 +379,6 @@ class Coach:
     def parse_log(self, text: str, prefill: dict | None = None) -> dict:
         """Free text → draft entry fields for the user to confirm. Nothing is saved."""
         return llm.parse_free_text(self._require_cli(), text, prefill or {})
-
-    def debrief(self, problem: str, code: str, stuck: str) -> dict:
-        """House-style debrief: coaching_method.md (verbatim) + recognition_library.md + digest."""
-        cli = self._require_cli()
-        d = self.paths.data_dir
-        return llm.debrief(cli,
-                           llm.read_kit_doc(d, "coaching_method.md", llm.METHOD_FALLBACK),
-                           llm.read_kit_doc(d, "recognition_library.md", llm.LIBRARY_FALLBACK),
-                           self.digest(), problem, code, stuck)
-
-    def add_reframe(self, text: str) -> dict:
-        """User-confirmed append to recognition_library.md."""
-        with self.lock:
-            try:
-                line = library.append_reframe(self.paths.data_dir / "recognition_library.md", text)
-            except ValueError as exc:
-                raise store.StoreError(str(exc)) from exc
-            return {"added": line}
 
     # ---------- read views ----------
     def today_view(self) -> dict:
