@@ -287,3 +287,43 @@ class ReportMiner:
     def join(self, timeout: float | None = None) -> None:
         if self._thread:
             self._thread.join(timeout)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m app.reports [data_dir]`: resume mining in the foreground (list new posts, fetch,
+    then extract every unread post with the Claude CLI), printing progress. Safe to stop any time
+    (Ctrl-C): each batch of CHUNK posts is saved as soon as it's read, so a rerun continues where
+    this one stopped. Don't run it while ./run.sh is mining too (saves merge, but CLI calls double)."""
+    import json
+    import sys
+    from .config import DataPaths
+    from .llm import ClaudeCLI
+    from .service import Coach
+
+    argv = sys.argv[1:] if argv is None else argv
+    coach = Coach(DataPaths(Path(argv[0])) if argv else DataPaths(), cli=ClaudeCLI())
+    if not coach.llm_available():
+        print("the Claude Code CLI isn't available: posts can be fetched but not read")
+    coach.start_report_mining()
+    try:
+        last = None
+        while coach.report_miner.status.running:
+            s = coach.report_miner.status
+            cur = (s.phase, s.source, s.fetched, s.extracted)
+            if cur != last:
+                print(f"\r{s.phase} {s.source}: listed {s.listed}, fetched {s.fetched}/{s.to_fetch}, "
+                      f"read {s.extracted}/{s.to_extract}", end="", flush=True)
+                last = cur
+            time.sleep(5)
+    except KeyboardInterrupt:
+        print("\nstopped: progress up to the last saved batch is kept; rerun to continue")
+        return 130
+    print("\n" + (coach.report_miner.status.stopped_reason or "done"))
+    q = quality(load(coach.paths.interview_reports), coach.today())
+    q.pop("per_company")
+    print(json.dumps(q))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

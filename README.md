@@ -196,6 +196,8 @@ Tick **Timed mock** when logging a mock interview.
   .venv/bin/python -m app.speech --install-model   # 466 MB speech model, local only
   .venv/bin/python -m app.lcdataset                # problem statements + hidden tests (37 MB)
   ```
+- **To do:** reading the interview reports was paused at 1,268 of 2,034 posts. It resumes by itself on
+  `./run.sh`, or run `.venv/bin/python -m app.reports` (safe to stop and rerun; progress is saved every 8 posts).
 - **Privacy:** audio stays on your Mac and is deleted after transcription. `LC_AUTO_REPORTS=0` stops the weekly
   Discuss refresh.
 

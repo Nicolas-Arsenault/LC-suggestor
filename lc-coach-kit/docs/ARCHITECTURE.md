@@ -620,11 +620,21 @@ User decisions 2026-12-08:
   posts or extractions.
 - **Stops:** after 3 failed CLI calls in a row, on HTTP 403/429, or on a network error. The reason is shown, and
   stored posts are kept for the next run.
+- **Checkpointing:** extraction saves after every batch of 8 posts (atomic write), so stopping at any time loses at
+  most the batch in flight. A post with `extracted: null` is unread, and the next run (`./run.sh` at start, or
+  `python -m app.reports` in the foreground, Ctrl-C safe) picks up exactly those.
+- **⚠ Unfinished (2026-12-08):** the first full extraction was stopped on purpose, by the user, at **1,268 of 2,034
+  posts read**. The remaining ~770 posts (oldest first) need about 100 more CLI calls. Finish it with
+  `.venv/bin/python -m app.reports`, or just run `./run.sh` (it resumes automatically unless `LC_AUTO_REPORTS=0`).
+  Until then, older posts don't contribute their problems or follow-ups.
 - **Quality** (`reports.quality`, on the Mock page): posts, posts read, coding questions, matched to LeetCode,
   distinct problems, posts with follow-ups, per company.
-- **2026-12-08 (partial):** 2,033 posts over 12 months (Amazon 574, Google 526, Microsoft 290, Salesforce 179, …).
-  Of the first 228 read, 36% contain a coding question, and 39% of those questions match a LeetCode problem. Most
-  posts are about OA prep, chances or behavioral rounds.
+- **2026-12-08 (1,268 of 2,034 posts read):** 2,034 posts over 12 months (Amazon 574, Google 526, Microsoft 290,
+  Salesforce 179, …).
+  - 407 posts (32%) contain a coding question, 1,039 questions in all.
+  - 400 questions match a LeetCode problem, covering 226 distinct problems.
+  - 217 questions come with follow-ups.
+  - Most of the other posts are OA prep, chances or behavioral rounds.
 
 **Runner** (`runner.run_asserts`):
 - **How it runs:** the dataset header, then your code, then `candidate = eval(entry)`, then each assert with its own
