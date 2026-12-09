@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import batch as batch_mod
-from . import catalog, classify, coverage, dashboard_md, expected, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
+from . import catalog, classify, coverage, dashboard_md, expected, lc_profile, decisions, estimate, heat, library, llm, queue, readiness, stats, store, tags
 from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, core_patterns, normalize_slug, patterns_for_entry
 from .taxonomy import SUBPATTERNS, TAXONOMY, explicit_pairs
@@ -65,6 +65,8 @@ class Coach:
         self.base_index = RatingsIndex.load(paths.ratings)  # zerotrac only
         self.refiner = estimate.EstimateRefiner(paths.estimates)
         self.classifier = classify.Classifier(paths.classifications)
+        self.importer = lc_profile.ProfileImporter(paths.solved, today=self.today,
+                                                   on_done=self.auto_classify_problems)
         self.refresh_estimates()
         store.load_log(paths.log)  # fail fast on a broken log before anything else
         store.ensure_backup(paths.log, paths.backups, self.today())
@@ -133,6 +135,25 @@ class Coach:
         return (explicit_pairs(entry) or self._classes().get(self._slug(entry))
                 or [(p, None) for p in patterns_for_entry(entry)])
 
+    def _solved_doc(self) -> dict:
+        return self._cached(self.paths.solved, lc_profile.load)
+
+    def _imported(self, log: dict) -> list[tuple[str, float, int | None, list[tuple[str, str | None]]]]:
+        """Imported LeetCode solves NOT in the log (the log wins on duplicates), with a rating
+        (zerotrac or estimate) and known patterns: (slug, rating, ts, pairs). Unrated or
+        unclassifiable/untagged ones are skipped (they can't be weighed)."""
+        logged = {self._slug(e) for e in log["entries"]}
+        classes, tags_, index = self._classes(), self._tags(), self.index
+        out = []
+        for slug, rec in self._solved_doc()["solved"].items():
+            item = index.by_slug.get(slug)
+            if slug in logged or not item:
+                continue
+            pairs = classes.get(slug) or [(p, None) for p in sorted(batch_mod.patterns_of(slug, tags_, classes) or [])]
+            if pairs:
+                out.append((slug, float(item["rating"]), rec.get("ts"), pairs))
+        return out
+
     def _rating_of(self, entry: dict) -> float | None:
         """The problem's rating for the time target: logged (zerotrac) rating, else the estimate."""
         if entry["rating"] is not None:
@@ -154,7 +175,8 @@ class Coach:
         return out
 
     def classify_targets(self) -> list[dict]:
-        """Problems to classify, most important first: everything you logged, then problems big tech
+        """Problems to classify, most important first: everything you logged, then your imported
+        LeetCode solves, then problems big tech
         asked (hottest first), then candidates within ±150 of the band (nearest the bar first)."""
         cat, index = self._catalog(), self.index
         log = self._log()
@@ -170,6 +192,8 @@ class Coach:
             slug = self._slug(e)
             item = index.by_slug.get(slug)
             add(slug, item["title"] if item else str(e["name"]).split(". ", 1)[-1].strip())
+        for s in self._solved_doc()["solved"]:  # imported LeetCode solves next (lc_profile.py)
+            add(s, (index.by_slug.get(s) or {}).get("title", s))
         h = self._heat()[0]
         for s in sorted((s for s, q in cat.items() if h.heat.get(s, 0) > 0 and q["difficulty"] != "EASY"),
                         key=lambda s: -h.heat[s]):
@@ -265,6 +289,7 @@ class Coach:
             state, log["entries"], self._baseline(log), self.today(),
             freq=self._freq(), estimated=self._estimated_rating, patterns_of=self.attempt_patterns,
             missing={p: cov.missing(p) for p in cov.key},
+            imported=[(r, ts, list(dict.fromkeys(p for p, _ in pairs))) for _, r, ts, pairs in self._imported(log)],
             gains_of=lambda skills: expected.gains(problems, {p: s.rating for p, s in skills.items()},
                                                    covered, cov.key))
 
@@ -445,6 +470,7 @@ class Coach:
             "ratings": self.ratings_status(),
             "classify": self.classify_status(),
             "expected": self.expected_readiness(log, ev),
+            "imported": self.imported_view(log),
             "live_count": len(live),
             "history_count": len(history),
         }
@@ -568,6 +594,33 @@ class Coach:
         except store.StoreError:
             return False
         return bool(todo) and self.tag_fetcher.start(todo)
+
+    def imported_view(self, log: dict | None = None) -> dict:
+        """Progress: what the LeetCode import added. per_pattern / per_sub = how many imported solves
+        (not in the log) drilled each pattern / subpattern: what you've seen before."""
+        log = log or self._log()
+        doc = self._solved_doc()
+        logged = {self._slug(e) for e in log["entries"]}
+        per_pattern: dict[str, int] = {}
+        per_sub: dict[str, int] = {}
+        used = self._imported(log)
+        for _, _, _, pairs in used:
+            for p in dict.fromkeys(p for p, _ in pairs):
+                per_pattern[p] = per_pattern.get(p, 0) + 1
+            for _, s in pairs:
+                if s:
+                    per_sub[s] = per_sub.get(s, 0) + 1
+        return {"count": len(doc["solved"]), "in_log": sum(1 for s in doc["solved"] if s in logged),
+                "weighed": len(used), "fetched": doc.get("fetched"),
+                "per_pattern": per_pattern, "per_sub": per_sub, "status": self.importer.status.to_dict()}
+
+    def start_profile_import(self, session: str, csrf: str) -> dict:
+        """Start importing your solved problems with these cookies (never stored, lc_profile.py)."""
+        try:
+            started = self.importer.start(session, csrf)
+        except lc_profile.ProfileImportError as exc:
+            raise store.StoreError(str(exc)) from None
+        return {"started": started, "status": self.importer.status.to_dict()}
 
     def tags_status(self) -> dict:
         st = self.tag_fetcher.status.to_dict()

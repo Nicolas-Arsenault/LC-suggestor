@@ -27,6 +27,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/classify.py` | Claude CLI classifies problems into (pattern, subpattern), cached; background job. |
 | `app/coverage.py` | Key subpatterns (by heat), coverage from cold-clean on-time solves, focus targets, maintenance. |
 | `app/expected.py` | Expected readiness (share of recent big-tech questions you'd clean-solve) and per-pattern gains that drive focus. |
+| `app/lc_profile.py` | Imports the problems you've solved on LeetCode (session cookie, never stored) into `data/lc_solved.json`, as light rating evidence. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
 | `app/bootstrap.py` | First-run setup for `./run.sh`: creates missing data files, downloads public ratings once. |
@@ -517,6 +518,45 @@ This turns that goal into one number, and focus picks the pattern that raises it
   - The learner model is made up. Only the ordering of the strategies is meaningful, not the absolute numbers.
   - The coach serves problems ~+106 above the true level at the start. Its pattern ratings start at the band
     floor and only learn the real level from your results.
+## LeetCode history import (`lc_profile.py`)
+**Why (user, 2026-12-08):** the log only covers practice since the app. Earlier LeetCode solves show which patterns
+you've already touched.
+- **Endpoint:** LeetCode has no official API docs; this is what leetcode.com/progress uses.
+  - `POST https://leetcode.com/graphql` with
+    `userProgressQuestionList(filters: {skip, limit: 100, questionStatus: SOLVED})` →
+    `{totalNum, questions {titleSlug title difficulty lastSubmittedAt}}`.
+  - Checked 2026-12-08: the schema accepts these fields, and returns `null` without a login.
+  - The format of `lastSubmittedAt` isn't confirmed yet. `parse_ts` accepts epoch seconds/ms or ISO; anything
+    else counts as undated.
+  - The older `GET /api/problems/all/` returns 403 to scripts, so there's no fallback.
+- **Credentials:** you paste `LEETCODE_SESSION` and `csrftoken` on Progress → *Import LeetCode history*.
+  - They're sent as cookies plus an `x-csrftoken` header, **only** to leetcode.com.
+  - They live only as arguments of the background job: never written to disk, status, error messages, logs or the
+    API response. The form clears them.
+  - Unexpected errors report only the exception type. 401/403/429 or a `null` result → "session expired or
+    blocked".
+- **File:** `data/lc_solved.json` = `{fetched, solved: {slug: {ts}}}`, git-ignored.
+  - One record per slug, the newest `ts` wins. A re-import merges with the file.
+  - 1 request/second, 100 per page.
+- **Duplicates vs the log:** an imported slug that's also in your log is ignored; the log wins.
+- **Weighting** (user decision "light evidence", `SkillConfig.import_*`):
+  - Each other imported solve with a rating (zerotrac or estimate) and known patterns (classification, else tags)
+    adds a sample to its patterns' ratings.
+  - Score 0.75 (solved, cleanliness unknown); weight 0.2 × 0.5^(age / 365 days). Undated counts as 2 years old.
+  - A pattern's imports are capped at 3 pseudo-attempts in total, so 800 old solves can't outweigh 15 logged
+    attempts.
+  - Imports **don't** count as attempts (passing still needs 5 logged ones), and don't show in the fail rate or
+    weighted count.
+  - They never count toward coverage, the band solve rate, the weakness slot, re-solves or batch exclusions.
+    Previously solved problems may still be served (user decision).
+- **Classification:** imported slugs are classified right after your logged problems. The importer starts the
+  classifier when it finishes (auto mode).
+- **Progress:** "Imported N solved problems (M already in your log; K weighed lightly in your ratings)". The
+  subpattern checklist shows "seen before ×N" on subpatterns you haven't covered.
+- **API:** `POST /api/import-profile {session, csrf}` starts the import (409 while one runs, 422 if a cookie is
+  missing). `GET /api/import-profile` returns the counts and status.
+
+## LeetCode catalog (`catalog.py`)
 - **What:** LeetCode's problem-list GraphQL query (`questionList`, 100 per page, 1 request/second, ~42 requests).
   It returns slug, title, number, difficulty, acceptance rate, premium flag and topic tags for every public
   problem (4,138 on 2026-12-08). Same endpoint, User-Agent and privacy rules as `tags.py`.

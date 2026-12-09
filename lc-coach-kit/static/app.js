@@ -284,7 +284,8 @@ async function showProgress() {
           h("summary", {}, `${x.label} · ${key.length ? `${done}/${key.length} key covered` : "not classified yet"}`),
           h("ul", { class: "plain" }, x.subs.map((s) => h("li", {},
             h("span", { class: s.covered ? "ok" : "" }, `${s.key ? "⭐ " : ""}${s.covered ? "✓" : "○"} ${s.label}`),
-            h("span", { class: "muted" }, `${s.share ? Math.round(s.share * 100) + "% of asks" : ""}${s.covered ? " · " + s.covered : ""}`)))));
+            h("span", { class: "muted" }, `${s.share ? Math.round(s.share * 100) + "% of asks" : ""}${s.covered ? " · " + s.covered : ""}` +
+              `${!s.covered && p.imported.per_sub[s.id] ? ` · seen before ×${p.imported.per_sub[s.id]}` : ""}`)))));
       })),
     h("section", {},
       h("h1", {}, live ? "Weakness buckets (since baseline)" : "Weakness buckets (history)"),
@@ -307,8 +308,46 @@ async function showProgress() {
           h("span", { class: e.solved && !e.wrong && !e.hint && !e.reason ? "ok" : "bad" },
             `${e.date} · ${e.solved ? (e.reason || (e.wrong ? `${e.wrong} wrong` : "clean")) : `miss${e.reason ? " · " + e.reason : ""}`}`)))),
       h("a", { class: "link secondary", href: "#entries" }, "Edit entries")),
+    importSection(p.imported),
     tagSection(),
   );
+}
+
+// Import your LeetCode solved history (lc_profile.py). The cookies are your login: they go to this
+// local server once, are sent only to leetcode.com, and are never saved. Fields are cleared after use.
+function importSection(info) {
+  const line = h("p", { class: "small muted" }, "");
+  const describe = (s, i) => s.running
+    ? `Importing… ${s.done}/${s.total || "?"} solved problems`
+    : (i.count
+      ? `Imported ${i.count} solved problems (${i.in_log} already in your log; ${i.weighed} weighed lightly in your ratings)` +
+        (i.fetched ? ` · last import ${i.fetched}` : "")
+      : "Nothing imported yet.") + (s.error ? ` · ${s.error}` : "");
+  line.textContent = describe(info.status, info);
+  const session = h("input", { type: "password", autocomplete: "off", placeholder: "LEETCODE_SESSION" });
+  const csrf = h("input", { type: "password", autocomplete: "off", placeholder: "csrftoken" });
+  async function poll() {
+    const i = await api("/api/import-profile").catch(() => null);
+    if (!i) return;
+    line.textContent = describe(i.status, i);
+    if (i.status.running) setTimeout(poll, 1500);
+  }
+  const btn = h("button", { onclick: async () => {
+    btn.disabled = true;
+    try {
+      await api("/api/import-profile", { method: "POST", body: { session: session.value, csrf: csrf.value } });
+      poll();
+    } catch (err) { line.textContent = err.message; }
+    finally { session.value = ""; csrf.value = ""; btn.disabled = false; }
+  } }, "Import");
+  return h("section", {},
+    h("h1", {}, "Import LeetCode history"),
+    h("p", { class: "muted small" },
+      "Adds every problem you've solved on LeetCode as light evidence: it gives untested patterns a starting rating and shows what you've seen before. It never counts as an attempt, coverage or toward the bar."),
+    h("p", { class: "muted small" },
+      "On leetcode.com (logged in): DevTools → Application → Cookies → https://leetcode.com → copy LEETCODE_SESSION and csrftoken. These are your login: they're used for this import only, sent only to leetcode.com, and never saved."),
+    h("div", { class: "row" }, session, csrf, btn),
+    line);
 }
 
 // LeetCode topic tags (external call, automatic in the background) — improves focus picks and filtering.
