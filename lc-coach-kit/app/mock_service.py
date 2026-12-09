@@ -74,8 +74,7 @@ class MockMixin:
     def reports_status(self) -> dict:
         doc = self._reports_doc()
         posts = doc.get("posts", {})
-        return {"posts": len(posts), "extracted": sum(1 for p in posts.values() if p.get("extracted") is not None),
-                "problems": len(reports.by_slug(doc)), "fetched": doc.get("fetched"),
+        return {**reports.quality(doc, self.today()), "fetched": doc.get("fetched"),
                 "job": self.report_miner.status.to_dict()}
 
     def auto_mine_reports(self, max_age_days: int = 7) -> bool:
@@ -110,7 +109,7 @@ class MockMixin:
             if not batch_mod.is_interview_class(slug, item["title"], tags_):
                 continue
             pairs = classes.get(slug) or [(next(iter(batch_mod.patterns_of(slug, tags_, classes) or []), None), None)]
-            n_rep = sum(1 for r in rep.get(slug, []) if not company or r["company"] == company)
+            n_rep = reports.recent_count(rep.get(slug, []), self.today(), company)
             out.append(mock.Candidate(slug, item["title"], float(item["rating"]), p["difficulty"],
                                       hot.get(slug, 0.0), n_rep, pairs[0][0], pairs[0][1]))
         return out

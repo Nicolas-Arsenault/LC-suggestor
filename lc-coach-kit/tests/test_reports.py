@@ -33,7 +33,7 @@ def fake_post(pages, contents, calls):
 
 def test_mine_lists_fetches_and_extracts(tmp_path):
     pages = [[node(1, "Google onsite", "2026-12-07", ["google"]), node(2, "Citi R1", "2026-12-06", ["citi"]),
-              node(3, "Amazon SDE2", "2026-12-01", ["amazon-sde1-2"]), node(4, "Google old", "2026-01-01", ["google"])]]
+              node(3, "Amazon SDE2", "2026-12-01", ["amazon-sde1-2"]), node(4, "Google old", "2025-11-01", ["google"])]]
     calls = []
     m = R.ReportMiner(tmp_path / "r.json", COMPANIES, post=fake_post(pages, {"1": "asked time map", "3": "lru"}, calls),
                       sleep=lambda s: None, today=lambda: TODAY)
@@ -66,3 +66,53 @@ def test_extract_failures_stop_after_three(tmp_path):
     m.start(boom, set(), background=False)
     assert m.status.errors == 3 and "cli down" in m.status.stopped_reason
     assert len(json.loads((tmp_path / "r.json").read_text())["posts"]) == 24   # content kept for a retry
+
+
+def test_lists_every_source_dedupes_and_stops_at_known(tmp_path):
+    """More data: the interview tag + each company's tag (Meta via "facebook"); refresh stops early."""
+    by_tag = {"interview": [[node(1, "Google L4", "2026-12-07", ["google"])]],
+              "google": [[node(1, "Google L4", "2026-12-07", ["google"]), node(2, "Google L5", "2026-06-01", ["google"])]],
+              "facebook": [[node(3, "E5 loop", "2026-05-01", ["facebook"])]],
+              "amazon": [[node(5, "Not big tech", "2026-05-01", ["citi"]), node(6, "Amazon", "2026-04-01", ["amazon"])]]}
+    calls = []
+
+    def post(url, body, headers, timeout):
+        v = body["variables"]
+        calls.append(v)
+        if "topicId" in v:
+            return {"data": {"ugcArticleDiscussionArticle": {"content": "c"}}}
+        pages = by_tag[v["tagSlugs"][0]]
+        i = v["skip"] // R.PAGE
+        return {"data": {"ugcArticleDiscussionArticles": {"totalNum": 1, "edges": pages[i] if i < len(pages) else []}}}
+    m = R.ReportMiner(tmp_path / "r.json", COMPANIES, post=post, sleep=lambda s: None, today=lambda: TODAY)
+    m.start(None, set(), background=False)
+    doc = json.loads((tmp_path / "r.json").read_text())
+    assert {t: p["company"] for t, p in doc["posts"].items()} == {"1": "Google", "2": "Google", "3": "Meta", "6": "Amazon"}
+    assert list(dict.fromkeys(v["tagSlugs"][0] for v in calls if "tagSlugs" in v)) == ["interview", "google", "facebook", "amazon"]
+    calls.clear()
+    m.start(None, set(), background=False)                      # refresh: every first page is all known
+    assert all("topicId" not in v for v in calls) and all(v["skip"] == 0 for v in calls)
+
+
+def test_network_errors_are_recorded(tmp_path):
+    """Bug: a non-HTTP error (URLError, bad JSON) ended the job with no reason shown."""
+    def post(url, body, headers, timeout):
+        raise OSError("connection reset")
+    m = R.ReportMiner(tmp_path / "r.json", COMPANIES, post=post, sleep=lambda s: None, today=lambda: TODAY)
+    m.start(None, set(), background=False)
+    assert "connection reset" in m.status.stopped_reason and not m.status.running
+
+
+def test_quality_and_recent_boost():
+    doc = {"posts": {
+        "1": {"company": "Google", "date": "2026-12-01", "extracted": [
+            {"slug": "lru-cache", "follow_ups": ["thread safe?"]}, {"slug": "", "follow_ups": []}]},
+        "2": {"company": "Google", "date": "2026-01-01", "extracted": [{"slug": "lru-cache", "follow_ups": []}]},
+        "3": {"company": "Amazon", "date": "2026-11-01", "extracted": []},
+        "4": {"company": "Amazon", "date": "2026-11-02", "extracted": None}}}
+    q = R.quality(doc, TODAY)
+    assert (q["posts"], q["extracted"], q["with_coding"], q["questions"], q["mapped"], q["problems"],
+            q["with_followups"], q["recent_posts"]) == (4, 3, 2, 3, 2, 1, 1, 3)
+    assert q["per_company"]["Google"] == {"posts": 2, "coding": 2, "mapped": 2}
+    reps = R.by_slug(doc)["lru-cache"]
+    assert R.recent_count(reps, TODAY) == 1 and R.recent_count(reps, TODAY, "Amazon") == 0   # Jan is > 180 days
