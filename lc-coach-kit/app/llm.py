@@ -29,7 +29,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .patterns import PATTERNS
+from .patterns import PATTERNS, is_mock
 
 
 
@@ -167,6 +167,10 @@ def parse_free_text(cli: ClaudeCLI, text: str, prefill: dict | None = None) -> d
     for key in ("rating", "url"):
         if prefill.get(key) not in (None, ""):
             draft[key] = prefill[key]
+    # Meta topics ("Mock") describe HOW it was practised, which free text rarely repeats:
+    # keep them from the prefill (readiness criterion 5 counts entries with topic "Mock").
+    meta = [t for t in prefill.get("topics") or [] if is_mock({"topics": [t]})]
+    draft["topics"] = meta + [t for t in draft["topics"] if t not in meta][:3]
     return draft
 
 
@@ -342,8 +346,7 @@ If the question isn't clear (speech-to-text may garble words), ask them to rephr
 Problem:
 {statement[:6000]}
 
-(Private, for answering accurately only: a reference solution)
-{reference[:3000]}
+{"(Private, for answering accurately only: a reference solution)" + chr(10) + reference[:3000] if reference else ""}
 
 Conversation so far:
 {hist or "(none)"}
@@ -452,3 +455,216 @@ Hidden tests: {tests}
     reason = raw.get("fail_reason") if raw.get("fail_reason") in ("", "bugs", "pattern", "state", "slow") else ""
     return {"axes": axes, "summary": str(raw.get("summary", ""))[:1500],
             "top_fixes": [str(x)[:400] for x in raw.get("top_fixes") or []][:3], "fail_reason": reason}
+
+
+# ---------------------------------------------------------------- OOD / LLD (lld.py, reports.py, mocks)
+
+LLD_REPORTS_SCHEMA = {
+    "type": "object",
+    "properties": {"posts": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "topic": {"type": "string"},
+            "questions": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"title": {"type": "string"}, "bank_id": {"type": "string"},
+                               "requirements": {"type": "array", "items": {"type": "string"}},
+                               "follow_ups": {"type": "array", "items": {"type": "string"}},
+                               "round": {"type": "string"}},
+                "required": ["title", "bank_id", "requirements", "follow_ups", "round"]}}},
+        "required": ["topic", "questions"]}}},
+    "required": ["posts"],
+}
+
+
+def extract_lld_reports(cli: ClaudeCLI, posts: list[dict], bank: dict[str, str]) -> dict[str, list[dict]]:
+    """Interview posts → per topic: the object-oriented / low-level design questions asked (NOT
+    algorithm problems, NOT distributed system design). `bank` = {id: title} of known problems; bank_id
+    must be one of those ids or "" (reports.py validates it)."""
+    body = "\n\n".join(f"=== POST {p['topic']} ({p['company']}) — {p['title']}\n{p['content']}" for p in posts)
+    known = "\n".join(f"- {i}: {t}" for i, t in sorted(bank.items()))
+    prompt = f"""You read software-engineering interview reports and extract the OBJECT-ORIENTED / LOW-LEVEL DESIGN
+questions (a.k.a. LLD, OOD, machine coding: design the classes of a parking lot, an elevator, a rate limiter
+class, a file system API, …). Ignore LeetCode-style algorithm questions and high-level distributed system design
+(scaling, databases, load balancers) unless the post says the round was LLD/OOD.
+For every post return its topic id and its LLD questions (empty list when none). Per question:
+- title: short name of what was designed (e.g. "Parking lot", "Pluggable-eviction cache").
+- bank_id: the id from the list below when it is the same problem, else "".
+- requirements: requirements or constraints the post says the interviewer gave (one line each; [] if none).
+- follow_ups: follow-up questions reported (extensibility, concurrency, patterns, …); [] if none.
+- round: "phone", "onsite", "oa" or "".
+Skip a question when the post doesn't say what was designed (no "unspecified" entries).
+Never invent anything the post doesn't report.
+
+Known problems:
+{known}
+
+{body}"""
+    raw = cli.run_json(prompt, LLD_REPORTS_SCHEMA)
+    return {str(p.get("topic")): list(p.get("questions") or []) for p in raw.get("posts") or []}
+
+
+OOD_SPEC_SCHEMA = {"type": "object", "properties": {
+    "requirements": {"type": "array", "items": {"type": "string"}}}, "required": ["requirements"]}
+
+
+def ood_spec(cli: ClaudeCLI, title: str, reported: list[dict]) -> list[str]:
+    """The interviewer's hidden requirements for an OOD question outside the bank: 5-8 one-line
+    requirements sized for a 50-minute round, grounded in what interview reports say was asked."""
+    rep = "\n".join(f"- ({r['company']}, {r['date']}) " + "; ".join(r.get("requirements") or []) for r in reported[:8])
+    prompt = f"""You are preparing a 50-minute object-oriented / low-level design interview: "Design {title}".
+Write the interviewer's hidden requirements: 5 to 8 concrete, testable requirements of the scope a strong candidate
+should elicit (actors, core use cases, rules/constraints, one concurrency or extensibility requirement).
+Each requirement is ONE short sentence (at most 25 words), like "Users can cancel a booking before it starts."
+Prefer what real interviews asked (reports below); keep it the size of a 50-minute round, not a full product.
+
+Reported requirements:
+{rep or "(none reported)"}"""
+    reqs = cli.run_json(prompt, OOD_SPEC_SCHEMA).get("requirements") or []
+    return [str(r).strip()[:240] for r in reqs if str(r).strip()][:8]
+
+
+OOD_TRIM_SCHEMA = {"type": "object", "properties": {
+    "keep": {"type": "array", "items": {"type": "integer"}}}, "required": ["keep"]}
+
+
+def ood_trim(cli: ClaudeCLI, title: str, full: list[str], reported: list[dict], n: int = 8) -> list[str]:
+    """A bank spec that is a whole product (e.g. 17 items with scale and real-time delivery) → the
+    best 50-minute core. Claude returns INDICES into `full`, so it can only choose, never rewrite or
+    invent. Falls back to the first n on an empty or invalid answer."""
+    rep = "\n".join(f"- ({r['company']}) " + "; ".join(r.get("requirements") or []) for r in reported[:8])
+    listing = "\n".join(f"{i}. {r}" for i, r in enumerate(full))
+    prompt = f"""A 50-minute object-oriented design round: "Design {title}". The numbered list below is a whole
+product. Choose the 5 to {n} requirements that make the best core for the round: actors, core use cases, key
+rules, and at most one concurrency/extensibility item. Leave out infrastructure (scale, real-time delivery,
+security, availability). Prefer what real interviews asked (reports below). Return only their numbers.
+
+{listing}
+
+Reported requirements:
+{rep or "(none reported)"}"""
+    keep = cli.run_json(prompt, OOD_TRIM_SCHEMA).get("keep") or []
+    idx = sorted({int(k) for k in keep if isinstance(k, int) and 0 <= k < len(full)})[:n]
+    return [full[k] for k in idx] if len(idx) >= 3 else full[:n]
+
+
+def ood_interviewer_reply(cli: ClaudeCLI, company: str, title: str, requirements: list[str],
+                          qa: list[dict], question: str) -> str:
+    """A clarifying answer in an OOD round: consistent with the hidden spec, but never volunteering
+    requirements the candidate didn't ask about, and never suggesting classes or patterns."""
+    hist = "\n".join(f"Candidate: {x['q']}\nYou: {x['a']}" for x in qa[-8:])
+    spec = "\n".join(f"- {r}" for r in requirements)
+    prompt = f"""You are {_who(company)} in a 50-minute object-oriented design round: "Design {title}".
+Answer the candidate's question in 1-3 short spoken sentences, like a real interviewer:
+- Answer only what was asked, consistently with your hidden requirements below. Don't list or volunteer the other
+  requirements: eliciting them is part of what you assess.
+- If they ask about something your requirements don't cover, make a reasonable decision and stay consistent with
+  earlier answers.
+- Never suggest classes, design patterns or an approach. If asked for a hint, tell them to propose something and
+  you'll react.
+- If the question is unclear (speech-to-text may garble words), ask them to rephrase.
+
+Your hidden requirements:
+{spec}
+
+Conversation so far:
+{hist or "(none)"}
+
+Candidate's question: {question}"""
+    return str(cli.run_json(prompt, INTERVIEWER_SCHEMA).get("reply", "")).strip()
+
+
+def ood_followups(cli: ClaudeCLI, company: str, title: str, requirements: list[str], code: str,
+                  reported: list[dict], n: int = 2) -> list[dict]:
+    """n spoken OOD follow-ups: reported ones first, then standard ones (extensibility, concurrency,
+    a pattern's trade-off, persistence / API) adapted to the candidate's classes."""
+    rep = "\n".join(f"- ({r['company']}, {r['date']}) {f}" for r in reported for f in r.get("follow_ups") or [])
+    prompt = f"""You are {_who(company)} in an object-oriented design round: "Design {title}". The candidate just
+submitted the classes below. Ask exactly {n} follow-up questions, each 1-2 spoken sentences, that test whether the
+design absorbs change. Prefer, in order:
+1. Follow-ups reported from real interviews for this problem (below), adapted to their classes; prefer the
+   company's own. Set source to "reported: <company> <date>".
+2. Standard LLD follow-ups: add a new type/variant without editing existing classes, concurrency (two users at the
+   same time), swapping a policy/strategy, persistence or an API on top. Set source to "common".
+Refer to their actual class names. These are discussion questions, not new coding tasks.
+
+Requirements of the round:
+{chr(10).join('- ' + r for r in requirements)}
+
+Candidate's code:
+{code[:6000]}
+
+Reported follow-ups:
+{rep or "(none reported)"}"""
+    items = cli.run_json(prompt, FOLLOWUPS_SCHEMA).get("followups") or []
+    return [{"question": str(i.get("question", "")).strip(), "source": str(i.get("source", "")).strip()[:80]}
+            for i in items if str(i.get("question", "")).strip()][:n]
+
+
+OOD_AXES_LLM = ("requirements", "modeling", "design", "code", "communication")
+
+SCORE_OOD_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "axes": {"type": "object", "properties": {a: {"type": "object", "properties": {
+            "score": {"type": "integer", "minimum": 1, "maximum": 4},
+            "evidence": {"type": "array", "items": {"type": "string"}}}, "required": ["score", "evidence"]}
+            for a in OOD_AXES_LLM}, "required": list(OOD_AXES_LLM)},
+        "requirements": {"type": "array", "items": {"type": "object", "properties": {
+            "requirement": {"type": "string"}, "status": {"type": "string", "enum": ["covered", "partial", "missed"]},
+            "note": {"type": "string"}}, "required": ["requirement", "status", "note"]}},
+        "summary": {"type": "string"},
+        "top_fixes": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["axes", "requirements", "summary", "top_fixes"],
+}
+
+
+def score_ood(cli: ClaudeCLI, rubric: str, company: str, title: str, requirements: list[str], transcript: str,
+              code_timeline: str, final_code: str, facts: str, followups: str, signals: str,
+              reference: str = "") -> dict:
+    """Score a finished OOD mock against docs/ood_rubric.md. Every score cites evidence; measured
+    facts (parse result, classes, timings) are ground truth. `reference` (a known good design, when
+    the bank has one) is for calibration only: other good designs score just as well."""
+    prompt = f"""You are a calibrated {company or "big-tech"} interviewer writing feedback for a 50-minute
+object-oriented design round: "Design {title}". Score strictly by the rubric. Each axis: an integer 1-4 and 1-3
+pieces of evidence, each a [mm:ss] transcript quote, a line of their code, or a measured fact. The transcript is
+speech-to-text: ignore garbled words. The MEASURED FACTS are ground truth: never contradict them.
+- requirements: for EACH hidden requirement below, whether the final design covers it ("covered", "partial",
+  "missed") with a one-line note.
+- summary: 2-3 direct sentences, like real interview feedback.
+- top_fixes: the 3 most valuable concrete things to do differently next time.
+
+=== RUBRIC ===
+{rubric[:8000]}
+
+=== HIDDEN REQUIREMENTS (the interviewer's spec) ===
+{chr(10).join('- ' + r for r in requirements)}
+
+=== MEASURED FACTS ===
+{signals}
+{facts}
+
+=== TRANSCRIPT (timestamps since the start) ===
+{transcript[:30000]}
+
+=== CODE TIMELINE (snapshots) ===
+{code_timeline[:8000]}
+
+=== FINAL CODE ===
+{final_code[:8000]}
+
+=== FOLLOW-UPS ===
+{followups[:4000]}
+
+=== ONE REFERENCE DESIGN (calibration only; other good designs are equally valid) ===
+{reference[:6000] or "(none)"}"""
+    raw = cli.run_json(prompt, SCORE_OOD_SCHEMA)
+    axes = {a: {"score": max(1, min(4, int((raw.get("axes") or {}).get(a, {}).get("score", 1)))),
+                "evidence": [str(x)[:400] for x in ((raw.get("axes") or {}).get(a, {}).get("evidence") or [])][:3]}
+            for a in OOD_AXES_LLM}
+    reqs = [{"requirement": str(r.get("requirement", ""))[:240],
+             "status": r.get("status") if r.get("status") in ("covered", "partial", "missed") else "missed",
+             "note": str(r.get("note", ""))[:300]} for r in raw.get("requirements") or []][:12]
+    return {"axes": axes, "requirements": reqs, "summary": str(raw.get("summary", ""))[:1500],
+            "top_fixes": [str(x)[:400] for x in raw.get("top_fixes") or []][:3], "fail_reason": ""}

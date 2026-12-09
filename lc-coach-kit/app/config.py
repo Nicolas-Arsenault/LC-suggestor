@@ -87,6 +87,11 @@ class DataPaths:
         return self.data_dir / "lc_dataset.json"
 
     @property
+    def lld_bank(self) -> Path:
+        """OOD problem bank (app/lld.py; GPL-3.0 source, downloaded locally, git-ignored)."""
+        return self.data_dir / "lld_bank.json"
+
+    @property
     def interview_reports(self) -> Path:
         """Interview reports mined from LeetCode Discuss (app/reports.py); git-ignored."""
         return self.data_dir / "interview_reports.json"
@@ -435,7 +440,12 @@ class MockConfig:
     minutes: the round length (auto-submit). followups: spoken follow-up questions after submit.
     per_week / min_gap_days: "Mock due" on Today. test_timeout: seconds per hidden test.
     model_file: Whisper model under data/. keep_audio: keep recordings after transcription.
-    recent_patterns: no pattern repeats from this many previous mocks."""
+    recent_patterns: no pattern repeats from this many previous mocks.
+    OOD mocks (user, 2026-12-08): ood_minutes per round, ood_per_week suggested (separate from the
+    coding per_week), ood_report_days / ood_recent_days: report windows for the pick weight,
+    ood_min_reports: reports needed before a question outside the bank becomes a candidate.
+    ood_max_requirements: a bank spec longer than this (some are whole products, e.g. LinkedIn has 17)
+    is trimmed by Claude to a 50-minute core chosen from that list (llm.ood_trim: indices only)."""
     minutes: int = 45
     followups: int = 2
     per_week: int = 2
@@ -444,6 +454,12 @@ class MockConfig:
     model_file: str = "models/ggml-small.en.bin"
     keep_audio: bool = False
     recent_patterns: int = 4
+    ood_minutes: int = 50
+    ood_per_week: int = 1
+    ood_report_days: int = 365
+    ood_recent_days: int = 180
+    ood_min_reports: int = 2
+    ood_max_requirements: int = 8
 
 
 MOCK = MockConfig()

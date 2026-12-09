@@ -52,6 +52,17 @@ function lineChart(series, { yMin, yMax, yTicks, fmt = (v) => v }) {
 const AXIS_COLORS = { communication: "var(--s1)", problem_solving: "var(--s2)", coding: "var(--s3)", verification: "var(--s4)" };
 const AXIS_LABELS = { communication: "Communication", problem_solving: "Problem solving", coding: "Coding", verification: "Verification" };
 
+// OOD rounds: 5 axes (docs/ood_rubric.md); slot 5 magenta validated with slots 1-4 (adjacent pairs, both modes).
+const OOD_COLORS = { requirements: "var(--s1)", modeling: "var(--s2)", design: "var(--s3)", code: "var(--s4)", communication: "var(--s5)" };
+const OOD_LABELS = { requirements: "Requirements & scope", modeling: "Object modeling", design: "Design quality", code: "Code", communication: "Communication" };
+
+function scoreChart(mocks, labels, colors) {
+  return lineChart(Object.keys(labels).map((a) => ({ name: labels[a], color: colors[a],
+    points: mocks.filter((m) => m.scores[a]).map((m) => ({ x: m.date, y: m.scores[a],
+      label: `${m.scores[a]}/4 · ${m.kind === "human" ? "human · " : ""}${m.title || "—"} · ${m.verdict || ""}` })) })),
+    { yMin: 1, yMax: 4, yTicks: [1, 2, 3, 4] });
+}
+
 async function progressGraphs() {
   const g = await api("/api/progress/history");
   const out = h("section", {}, h("h1", {}, "Over time"));
@@ -62,14 +73,17 @@ async function progressGraphs() {
                  points: g.readiness.map((r) => ({ x: r.date, y: r.value, label: `${r.value}% (${r.attempts} attempts)` })) }],
               { yMin: 0, yMax: 100, yTicks: [0, 25, 50, 75, 100], fmt: (v) => `${v}%` }));
   } else out.append(h("p", { class: "muted small" }, "Readiness appears here once you've logged attempts."));
-  const mocks = g.mocks.slice().reverse();
+  const all = g.mocks.slice().reverse();
+  const mocks = all.filter((m) => m.type !== "ood");
+  const ood = all.filter((m) => m.type === "ood");
   if (mocks.length) {
-    out.append(h("p", { class: "muted small" }, "Mock rubric scores (1–4) per axis."),
-      lineChart(Object.keys(AXIS_LABELS).map((a) => ({ name: AXIS_LABELS[a], color: AXIS_COLORS[a],
-        points: mocks.filter((m) => m.scores[a]).map((m) => ({ x: m.date, y: m.scores[a],
-          label: `${m.scores[a]}/4 · ${m.title} · ${m.verdict || ""}` })) })),
-        { yMin: 1, yMax: 4, yTicks: [1, 2, 3, 4] }));
+    out.append(h("p", { class: "muted small" }, "Coding mock rubric scores (1–4) per axis."),
+      scoreChart(mocks, AXIS_LABELS, AXIS_COLORS));
   } else out.append(h("p", { class: "muted small" }, "Mock scores appear here after your first mock."));
+  if (ood.length) {
+    out.append(h("p", { class: "muted small" }, "OOD mock rubric scores (1–4) per axis."),
+      scoreChart(ood, OOD_LABELS, OOD_COLORS));
+  }
   return out;
 }
 
@@ -85,7 +99,14 @@ wrapRoute("progress", progressGraphs);
 wrapRoute("today", async () => {
   const st = await api("/api/mock/status");
   if (st.active) return h("p", { class: "notice" }, "A mock is in progress. ", h("a", { class: "link", href: "#mock" }, "Resume it"));
-  if (!st.due.due) return null;
-  return h("p", { class: "notice" }, `Mock due (${st.due.this_week}/${st.due.per_week} this week). `,
-    h("a", { class: "link", href: "#mock" }, "Start a mock interview"));
+  const cards = [["coding", st.due, "Mock"], ["ood", st.due_ood, "OOD mock"]].filter(([, d]) => d && d.due).map(([kind, d, name]) => {
+    const card = h("p", { class: "notice" }, `${name} suggested (${d.this_week}/${d.per_week} this week, optional). `,
+      h("a", { class: "link", href: "#mock", onclick: () => sessionStorage.setItem("lc-mock-type", kind) },
+        "Start one or log a human mock"), " · ",
+      h("button", { class: "link secondary", onclick: async () => {
+        await api("/api/mock/skip-week", { method: "POST", body: { type: kind } }); card.remove();
+      } }, "Skip this week"));
+    return card;
+  });
+  return cards.length ? h("div", {}, cards) : null;
 });

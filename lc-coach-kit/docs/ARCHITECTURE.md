@@ -27,6 +27,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/coverage.py` | Key subpatterns (by heat), coverage from cold-clean on-time solves, focus targets, maintenance. |
 | `app/expected.py` | Expected readiness (share of recent big-tech questions you'd clean-solve) and per-pattern gains that drive focus. |
 | `app/runner.py` | Runs a LeetCode-style Python solution against hidden tests in a subprocess (mock reports only). |
+| `app/lld.py` | OOD problem bank: downloads awesome-low-level-design (GPL-3.0) into git-ignored `data/lld_bank.json`. |
 | `app/speech.py` | Local speech-to-text for mocks: ffmpeg + whisper.cpp; audio stays on the Mac. |
 | `app/lc_profile.py` | Imports the problems you've solved on LeetCode (session cookie, never stored) into `data/lc_solved.json`, as light rating evidence. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
@@ -528,7 +529,8 @@ This turns that goal into one number, and focus picks the pattern that raises it
     floor and only learn the real level from your results.
 ## Mock interviews (`mock.py`, `mock_service.py`, `reports.py`, `lcdataset.py`, `runner.py`, `speech.py`)
 User decisions 2026-12-08:
-- **Cadence:** 2 voice mocks per week.
+- **Cadence:** 2 mocks per week, **optional** (a suggestion, never a requirement; a week can be skipped). Mocks done
+  with a person count too.
 - **Rubric:** the standard big-tech rubric (`docs/mock_rubric.md`).
 - **Speech:** local Whisper; audio never leaves the Mac.
 - **Phases:** structured.
@@ -560,47 +562,89 @@ User decisions 2026-12-08:
    - *Log this mock* prefills the Log: topic `Mock` + the subpattern; solved = all tests pass; reason = the CLI's
      fail reason.
 
-**Problem choice** (`mock.choose_problem`):
-- **Candidates:** problems in LeetCodeDataset (they have a statement and verified tests) that are:
-  - never attempted, served, imported, or used in a finished mock (an abandoned mock frees its problem)
-  - not premium
-  - interview-class
-  - MEDIUM, or HARD once the band top is ≥ 1850
-  - rated inside the band; it widens by 100 twice if empty
-  - not in a pattern from the last 4 finished mocks
-- **Weight:** heat × 2 if reported recently × 2 if the pattern isn't passing × 2 if the subpattern is an
-  uncovered key one.
+**Problem choice** (`mock.choose_problem`, candidates from `MockMixin._mock_candidates`):
+- **Pool:** the same problems batches draw from: every rated problem big tech asked (heat) or that an interview
+  report names. That includes **premium** problems (the user has LeetCode Premium) and **design** problems.
+  - Until 2026-12-08 the pool was limited to LeetCodeDataset, which silently dropped 14.3% of the in-band
+    interview weight: 8.4% design (LRU Cache, Find Median from Data Stream, Serialize/Deserialize, …) and 2.5%
+    premium.
+- **Excluded:**
+  - problems already attempted, served, imported, or used in a finished mock (an abandoned mock frees its problem)
+  - problems that aren't interview-class
+- **Difficulty:** MEDIUM, or HARD once the band top is ≥ 1850.
+- **Rating:** inside the band; it widens by 100 twice if empty.
+- **Patterns:** none from the last 4 finished mocks. An unclassified past mock blocks nothing.
+- **Weight:** heat × 2 if reported in the last 180 days × 2 if the pattern isn't passing × 2 if the subpattern is
+  an uncovered key one.
   - Heat covers all big tech, or only the chosen company (`heat.compute` with that one company).
-  - The report count also only counts that company's reports when one is chosen.
+  - Reports also count only that company's when one is chosen.
+- **Measured 2026-12-08:** about 1,730 candidates. 6–8% of picks fall outside the dataset and 3–6% are premium.
+
+**Statement and tests by problem:**
+- **In LeetCodeDataset** (`lcdataset.py`, `data/lc_dataset.json`, 37 MB, git-ignored): the statement, the Python
+  starter and verified hidden tests.
+  - **Source:** [newfacade/LeetCodeDataset](https://huggingface.co/datasets/newfacade/LeetCodeDataset)
+    (Apache-2.0): 2,869 problems up to 2025-03. We keep ≤ 60 asserts.
+  - **Covers:** 85.7% of the in-band heat, but no design problems.
+  - **Setup:** `python -m app.lcdataset`. It's optional: without it, mocks run with no hidden tests.
+  - **Check:** all 150 sampled references pass their own asserts. Their headers import `sortedcontainers`.
+- **Otherwise** (`statement.py`): LeetCode's public `question(titleSlug){content codeSnippets}` supplies the
+  statement (HTML → text) and the python3 starter.
+  - **Premium:** returns nothing without a login, and the session cookie is never stored or sent. The Mock page
+    links to the problem for you to read on LeetCode, and every CLI prompt names the exact problem for Claude to
+    recall (`MockMixin._cli_statement`).
+- **No hidden tests:** the report says so, and `score_mock` is told to judge correctness by reading the code
+  (trace the examples and edge cases, never assume it passes). The log prefill then follows Claude's fail reason.
+
+**Mocks with a person** (`POST /api/mock/human`, `mock.human_record`; user, 2026-12-08):
+- **Recorded:** date, company, problem (title, link), the interviewer's optional 1–4 scores per axis, their verdict
+  (computed from the scores when all 4 are given and no verdict is) and notes.
+- **Effect:** saved like an AI mock (`kind: "human"`), so it counts toward the weekly mocks, the history and the
+  score graph. Naming a problem offers a log prefill with the `Mock` topic.
+- **Skip a week:** `POST /api/mock/skip-week` (`data/mocks/skipped_weeks.json`) hides that ISO week's suggestion.
 
 **Interview reports** (`reports.py`, `data/interview_reports.json`):
-- **Source:** LeetCode Discuss posts tagged `interview` (`ugcArticleDiscussionArticles`, newest first, at most
-  3,000 ≈ 7.5 months, kept ≤ 240 days).
-- **Company filter:** done client-side, because Discuss's own company filter is unreliable. A post is kept when a
-  `HeatConfig.companies` name appears as a token in its tags or title (Meta also as "facebook").
-- **Content:** each post's content (≤ 4,000 chars) is fetched at 1 request/s.
-- **Extraction:** `llm.extract_reports` reads chunks of 6 and returns per post the coding problems asked, the
-  LeetCode slug only when confident (checked against the catalog; unknown → ""), and the reported follow-ups.
-- **Refresh:** weekly at server start, or when extraction is unfinished (`LC_AUTO_REPORTS=0` turns it off;
-  `POST /api/reports/mine` by hand).
-- **Stops:** after 3 failed CLI calls (content is kept for the next run) or on HTTP 403/429.
-- **First run (2026-12-08):** 260 big-tech posts. Many contain no coding question (chances, OA prep), so they
-  extract to `[]`.
-
-**Statements and tests** (`lcdataset.py`, `data/lc_dataset.json`, 37 MB, git-ignored):
-- **Source:** [newfacade/LeetCodeDataset](https://huggingface.co/datasets/newfacade/LeetCodeDataset) (Apache-2.0):
-  2,869 problems up to 2025-03, each with a statement, Python starter, reference solution and about 100 asserts.
-  We keep ≤ 60 asserts.
-- **Use:** statements and tests only. It does **not** choose problems.
-- **Coverage:** 85–90% of the hot big-tech problems in a band. Newer problems simply can't be mocked.
-- **Setup:** `python -m app.lcdataset`.
-- **Check:** all 150 sampled references pass their own asserts. Their headers import `sortedcontainers`, hence the
-  requirement.
+- **Source:** LeetCode Discuss (`ugcArticleDiscussionArticles`, newest first). One listing caps at 3,000 posts, so
+  the miner reads:
+  - the `interview` tag (≈ 7.5 months back);
+  - every company's own tag (`reports.COMPANY_TAGS`). `google` reaches 2024-05 and `facebook` 2022; the `meta` tag
+    returns contest posts, so Meta uses `facebook`.
+  - It keeps posts ≤ 365 days old, deduped by topic id.
+- **Company filter:** done client-side. A post is kept when a `HeatConfig.companies` name appears as a word in its
+  tags or title.
+- **Content:** each post (≤ 4,000 chars) is fetched at 1 request/s.
+- **Extraction:** `llm.extract_reports` reads chunks of 8 and returns per post the coding problems asked, the
+  LeetCode slug only when confident (checked against the catalog), and the reported follow-ups.
+- **Refresh:** weekly at server start, or whenever extraction is unfinished (`LC_AUTO_REPORTS=0` turns it off;
+  `POST /api/reports/mine` by hand). Each listing stops at its first page that has stored posts and nothing new.
+- **Saving:** merges into the file as it is on disk, so the app's job and a manual run can't erase each other's
+  posts or extractions.
+- **Stops:** after 3 failed CLI calls in a row, on HTTP 403/429, or on a network error. The reason is shown, and
+  stored posts are kept for the next run.
+- **Checkpointing:** extraction saves after every batch of 8 posts (atomic write), so stopping at any time loses at
+  most the batch in flight. A post with `extracted: null` is unread, and the next run (`./run.sh` at start, or
+  `python -m app.reports` in the foreground, Ctrl-C safe) picks up exactly those.
+- **Finished (2026-12-09):** the first full extraction was paused at 1,268 of 2,034 posts on 2026-12-08, then
+  resumed by `./run.sh` and completed: all 2,035 posts read.
+- **Quality** (`reports.quality`, on the Mock page): posts, posts read, coding questions, matched to LeetCode,
+  distinct problems, posts with follow-ups, per company.
+- **2026-12-09 (all 2,035 posts read):** 12 months of posts (Amazon 574, Google 526, Microsoft 290, Salesforce
+  179, …).
+  - 596 posts (29%) contain a coding question, 1,503 questions in all.
+  - 571 questions match a LeetCode problem, covering 303 distinct problems.
+  - 316 questions come with follow-ups.
+  - Most of the other posts are OA prep, chances or behavioral rounds.
+  - At 1,268 posts the numbers were 407 posts, 1,039 questions, 400 matched (226 distinct) and 217 with follow-ups.
+- **OOD pass (2026-12-09):** 281 posts mention an LLD/OOD round, all read.
+  - 179 OOD questions; 49 match a bank problem.
+  - 47 come with follow-ups.
 
 **Runner** (`runner.run_asserts`):
 - **How it runs:** the dataset header, then your code, then `candidate = eval(entry)`, then each assert with its own
   `setitimer` timeout (10 s, `MockConfig.test_timeout`; 120 s in total).
 - **Process:** a `python3 -I` process with no environment variables, in a fresh temp dir.
+- **Results:** written to an unguessable file there, not stdout, so a solution's prints can't forge a pass.
+- **Timeout:** the per-test timeout is a `BaseException`, so a solution's `except Exception` can't swallow it.
 - **Limits:** this guards against hangs and accidents, but it is **not** a security sandbox. Only your own code and
   the dataset's code run.
 - **Older path:** `run_tests` (JSON args + `ListNode`/`TreeNode` conversion) remains for problems without asserts.
@@ -631,6 +675,137 @@ days old. Today shows a card (`static/charts.js`).
 - Rubric scores are Claude's judgement anchored to quoted evidence; tests and timings are facts.
 - Whisper can mishear code terms, so the transcript is shown with the report.
 - Mock scores don't move ratings until you log the mock.
+
+**Review (2026-12-08): failure modes found and fixed**, each with a regression test that fails on the old code:
+- **Readiness graph:** the replay swapped the shared clock, so a request served meanwhile saw a past date. It now
+  passes `today` explicitly through `_state`, `_evaluate` and `_coverage`.
+- **Logging a mock:** the free-text parse dropped the `Mock` topic, so readiness criterion 5 never counted a mock.
+  The mock prefill now opens the form directly, and `parse_free_text` keeps meta topics.
+- **Stuck scoring:** a server restart mid-scoring left the mock in "scoring" forever, blocking new mocks. The next
+  poll now resumes it.
+- **Recording overlaps:** the solve recording heard push-to-talk questions twice and the interviewer's spoken
+  replies. Those windows are now dropped, talk share counts overlapping speech once, and only the candidate's speech
+  counts.
+- **Clips:** start times were their arrival time; they're now corrected. Clips are only accepted in their phase.
+- **Runner:** see Runner above (timeouts can't be swallowed, results can't be forged).
+- **Log prefill without tests:** it said "unsolved, bugs"; it now follows Claude's verdict.
+- **UI:** the timer and a click could both submit.
+
+## OOD / low-level design mocks (`lld.py`, `mock.py`, `mock_service.py`, `reports.py`)
+**Why (user, 2026-12-08):** some loops include an object-oriented design (LLD / "machine coding") round, Amazon
+most of all. 281 of 2,034 mined Discuss posts mention one: Amazon 113, Microsoft 46, Salesforce 44, Uber 23,
+Google 21.
+
+**Decisions (user):**
+- You write Python classes. Nothing runs, and the code is parsed for facts.
+- 1 OOD mock a week, optional and separate from the 2 coding mocks.
+- Optional company, local Whisper, and human mocks count, as with coding mocks.
+
+**Reuse:** mock records get `type: "coding" | "ood"`. A record without `type` is coding. The voice pipeline is
+shared unchanged: push-to-talk clips, solve-recording parts, quiet windows, snapshots, follow-ups, scoring resume,
+human mocks and history.
+
+**Problem bank (`lld.py`):**
+- **Source:** [ashishps1/awesome-low-level-design](https://github.com/ashishps1/awesome-low-level-design).
+- **Licence:** **GPL-3.0**, so it is downloaded at runtime into git-ignored `data/lld_bank.json` and never
+  committed or redistributed, the same rule as `company_freq.json`.
+- **Fetch:** one GitHub API call (the recursive git tree) plus raw downloads, which the 60-requests-per-hour
+  unauthenticated limit doesn't count.
+- **Parsing:** each `problems/*.md` gives the title, the "Requirements" list (the interviewer's hidden spec), the
+  class breakdown, the patterns used and its Python solution, linked from "Python Implementation". The solution is
+  concatenated with demo files last and capped at 12,000 chars; it is the reference design.
+- **Bad input:** a problem without requirements is skipped, and one bad file never sinks the bank.
+- **When it runs:** `bootstrap` builds the bank when it's missing. `python -m app.lld --force` rebuilds it.
+- **Count:** 33 problems (2026-12-08). 2 have no Python reference.
+
+**OOD questions from interview reports (`reports.py` second pass, `llm.extract_lld_reports`):**
+- **Which posts:** those matching `LLD_RE` (LLD, low-level design, OOD, object-oriented design, machine coding,
+  "design a … system/lot/game…").
+- **What it records:** per post, `lld: [{title, bank_id, requirements, follow_ups, round}]`. `lld: null` means the
+  post hasn't been read yet, and a bank id not in the bank becomes `""`.
+- **Checkpointing:** same as the coding pass: chunks of 8, saved per chunk, stops after 3 failed CLI calls in a row.
+- **Concurrent saves:** `_save` merges per result key (`RESULT_KEYS`), so a concurrent writer's older copy never
+  erases either pass.
+- **Quality:** `quality()` reports `lld` counts, shown on the Mock page.
+
+**Pick (`mock.ood_candidates`, `choose_ood`):**
+- **Candidates:** every bank problem, plus report questions outside the bank that are named in at least
+  `ood_min_reports` (2) reports. Titles are grouped by `norm_title`, which drops "design", "a", "system" and the
+  like.
+- **Weight:** 1 + the reports within 365 days, with reports from the last 180 days counting twice. When you pick a
+  company, only its reports count.
+- **Excluded:** problems from finished OOD mocks.
+- **Placeholders skipped:** titles like "LLD (problem not specified)" or "own project" are never candidates.
+- **Questions outside the bank:** Claude writes a hidden spec of 5–8 one-line requirements at start
+  (`llm.ood_spec`), grounded in the requirements the reports give. They have no reference design.
+- **Long bank specs:** two bank problems list a whole product (LinkedIn 17 requirements, one other 18, with scale and
+  real-time delivery). Specs longer than `ood_max_requirements` (8) are trimmed to a 50-minute core by
+  `llm.ood_trim`.
+  - Claude returns **indices** into the bank list, so it can only choose, never rewrite. The first live version
+    asked for copied text and Claude rewrote and expanded it.
+  - Fewer than 3 valid indices → the first 8 are used.
+
+**The round (`MockConfig.ood_minutes` = 50):**
+- **On screen:** only the one-line prompt, plus a note that the requirements are vague on purpose.
+- **Interviewer:** `llm.ood_interviewer_reply` gets the hidden spec. It answers only what was asked, never lists
+  requirements, and never suggests classes or patterns.
+- **Hidden from the browser:** `public()` hides `requirements` and `reference_design` until the mock is done.
+- **Follow-ups:** `llm.ood_followups` uses reported follow-ups first (the company's own first), then standard ones
+  (a new variant, concurrency, swapping a policy, persistence/API), referring to your class names.
+
+**Report (`_score_ood`):**
+- **Facts:** `mock.ood_facts` uses `ast` and runs nothing. It records whether the code parses (a syntax error is a
+  fact, not a crash), the classes with their bases, methods, abstract methods and enum flag, which other classes
+  each uses, and the line count. The usual timing signals are added (first code, talk share, silences).
+- **Scoring:** `llm.score_ood` scores 5 axes 1–4 by [`docs/ood_rubric.md`](ood_rubric.md): requirements, modeling,
+  design, code, communication. Each axis cites evidence.
+- **Requirement coverage:** each hidden requirement is marked covered, partial or missed. An invalid status is
+  stored as missed.
+- **Verdict:** `mock.verdict(scores, OOD_AXES)` uses the same thresholds as coding.
+- **Reference design:** revealed only now, as "one reference design". It is also given to the scorer for
+  calibration only.
+- **No log prefill:** an OOD round isn't a LeetCode problem, so it never counts toward coding readiness
+  criterion 5.
+
+**Cadence:**
+- `mock.due(..., kind)` counts each type separately: coding `per_week` = 2, OOD `ood_per_week` = 1. AI and human
+  mocks of that type both count.
+- **Skip weeks:** stored in the same file. Coding uses the bare ISO week, as before, and OOD uses `ood:<week>`.
+- **Today:** shows a card for each type that is due.
+- **Progress:** draws a separate OOD chart with 5 series. Palette slot 5 (magenta `#ee7fac` / `#e24d8b`) was
+  validated with slots 1–4 for adjacent pairs in both modes. In light mode some slots fall below 3:1 contrast, so
+  the legend and table view carry the values.
+
+**API:**
+- `POST /api/mock/start {"type": "ood"}`, `POST /api/mock/skip-week {"type": "ood"}`, and
+  `POST /api/mock/human {"type": "ood", …}`. An unknown type → 422.
+- `/api/mock/status` adds `due_ood`, `ood_minutes`, `ood_axes` and `ood_bank`.
+
+**Live check (2026-12-09, real CLI):**
+- **Interviewer:** answered "who are the users?" from the spec without listing it.
+- **Follow-ups:** referred to the submitted class names.
+- **Scoring:**
+  - a parking-lot sample with no exit/ticket flow and a 20-minute silence scored 2/3/2/3/2 → lean no hire,
+    with accurate per-requirement coverage;
+  - a deliberately wrong design (parking lot for a LinkedIn prompt) scored all 1s, and the summary named the
+    mismatch.
+- **Trim:** LinkedIn 17 → 8 core requirements, copied verbatim.
+
+**Limits:**
+- The bank's requirement lists are the author's, not any company's, and some are broader than a 50-minute round.
+  Coverage is judged against them anyway, so "missed" can mean "out of scope you agreed".
+- Report-only questions depend on the LLD extraction. Their hidden spec is Claude's, so it is less grounded than a
+  bank problem's.
+- Nothing runs, so code correctness is Claude's reading of it, anchored on the parse facts.
+
+**Tests:** `tests/test_lld.py` covers:
+- bank parsing and failure;
+- the LLD pass: filter, checkpoint, merge, quality;
+- candidate weighting and company filter, report-only grouping, exclusion;
+- `ood_facts` on valid code and on syntax errors;
+- per-type due and skip;
+- the full OOD flow with the spec hidden until done and no prefill;
+- the report-only spec, human OOD mocks, and the API.
 
 ## LeetCode history import (`lc_profile.py`)
 **Why (user, 2026-12-08):** the log only covers practice since the app. Earlier LeetCode solves show which patterns
@@ -734,6 +909,32 @@ you've already touched.
   premium-only problems (catalog `paid` flag).
 - **Progress** shows `N contest-rated + M estimated (~), K refined by Claude`, plus the refinement progress.
 
+**Why the gap can't be closed with existing data (investigated 2026-12-08).** 66.8% of the 1600–2000 interview
+weight relies on these estimates. Every public LeetCode rating (zerotrac, clist.by, and the apps built on them) is
+derived from contest results. Unrated Medium/Hard interview weight by problem number:
+- **#1–389, 78%** (LRU Cache, Number of Islands, …): these predate LeetCode's rated contests (Aug 2016). No rating
+  exists for them anywhere.
+- **#390–745, 20%:** partly 2016–2017 contest problems that zerotrac skips.
+- **#746+, 3%.**
+
+Claude is off by about 7 on older rated problems, but only because it memorized zerotrac. On problems newer than
+its training it's off by ±151, which is the honest proxy for the classics.
+
+**Possible improvements (measured, not built; user: "for now it's ok", 2026-12-08):**
+1. **Richer data model.**
+   - Today the model is `a + b·logit(acceptance)` per difficulty.
+   - Adding tags, log submissions, likes, like ratio and premium status (ridge regression) cut the 5-fold
+     cross-validated error from ±157 to **±141**, and from ±160 to ±144 on the oldest rated problems (#< 1300).
+   - The ratings of each problem's "similar" problems added nothing beyond tags, since only 31% of unrated
+     problems have a rated similar one.
+   - The 60-problem calibration needs re-running (~60 CLI calls) to measure the new blend, which should beat ±130.
+   - The experiment needs numpy; the app doesn't depend on it, so the fit would be written in pure Python.
+2. **clist.by contest ratings for #390–745** (up to 20% of the unrated weight). This needs a free clist.by account
+   and API key (env var, never committed). Unverified: how many of those problems clist actually rates.
+3. **Learn from your results.** Nudge an estimated problem's rating, Elo-style and small, after each attempt. This
+   only sharpens problems you actually do.
+
+
 ## Readiness (`readiness.py`) — SPEC finish line
 Only live entries count. Thresholds are in `config.ReadinessConfig`.
 | # | Criterion | Met when |
@@ -786,6 +987,7 @@ one command. It creates **only missing** files and never overwrites:
 | `zerotrac_ratings.json` | downloaded once from the public zerotrac dataset (`data.json`), converted to `[{rating, title, slug}]` |
 | `lc_catalog.json` | LeetCode problem list (`catalog.py`); re-downloaded when older than 30 days; failure only warns |
 | `company_freq.json` | big-tech frequencies blended from 2 GitHub repos (`heat.py`); re-downloaded when older than 30 days; failure only warns |
+| `lld_bank.json` | OOD problem bank (`lld.py`, GPL-3.0 source, local only); built once when missing; failure only warns (OOD mocks then use report questions) |
 - **External call:** one GET to `raw.githubusercontent.com` with a generic User-Agent; no user data is sent.
 - **Failure:** a failed download, or one with < 500 problems, stops `run.sh` with a clear message and writes no
   ratings file. Rerun when online.

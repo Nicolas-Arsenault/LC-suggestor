@@ -140,6 +140,7 @@ def test_full_mock_flow(coach):
     mid = m["id"]
     out = coach.mock_clip(mid, b"audio", "webm", "clarify")
     assert out == {"heard": "what is the input range", "reply": "Inputs fit in 32-bit ints."}
+    coach._clock["t"] = datetime(2026, 12, 8, 10, 1, 0)
     coach.mock_begin_solve(mid)
     coach.mock_chunk(mid, b"part1", first=True)
     coach.mock_chunk(mid, b"part2")
@@ -160,7 +161,7 @@ def test_full_mock_flow(coach):
     assert r["log_prefill"]["topics"][0] == "Mock"
     assert not list((coach.paths.mocks / mid).glob("part-*"))                 # audio deleted
     starts = [t["start"] for t in done["transcript"] if t["text"] == "I'll just add them"]
-    assert len(starts) == 2 and starts[1] == 300.0                            # 2nd part offset at 05:00
+    assert starts == [60.0, 300.0]                                            # each part at its own offset
     assert any(t["who"] == "interviewer" for t in done["transcript"])
     hist = coach.mock_history()
     assert hist[0]["scores"]["coding"] == 3 and hist[0]["tests"] == "1/2" and hist[0]["company"] == "Google"
@@ -195,3 +196,193 @@ def test_api_routes(coach):
     assert c.post(f"/api/mock/{m['id']}/submit", json={"code": REF}).json()["phase"] == "followup"
     assert c.get("/api/mock/nope-1").status_code == 404
     assert c.post(f"/api/mock/{m['id']}/abandon").json()["phase"] == "abandoned"
+
+
+# ------------------------------------------------------------------ review fixes (2026-12-08)
+
+def test_readiness_replay_never_swaps_the_clock(coach, monkeypatch):
+    """Bug: readiness_history swapped self.clock, so concurrent requests saw a past date."""
+    from app import coverage, service
+    from tests.conftest import make_entry
+    log = make_log([make_entry(id="a", date="2026-11-10", ts=1), make_entry(id="b", date="2026-11-20", ts=2),
+                    make_entry(id="c", date="2026-12-08", ts=3)])
+    coach.paths.log.write_text(json.dumps(log))
+    clock_before, seen_today, seen_clock = coach.clock, [], []
+    real = coverage.compute
+
+    def spy(entries, pairs, rating_of, today, key, share):
+        seen_today.append((today, len(entries)))
+        seen_clock.append(coach.today())          # what a concurrent request would read
+        return real(entries, pairs, rating_of, today, key, share)
+    monkeypatch.setattr(service.coverage, "compute", spy)
+    coach.readiness_history()
+    assert coach.clock is clock_before
+    assert set(seen_clock) == {datetime(2026, 12, 8).date()}
+    assert (datetime(2026, 11, 10).date(), 1) in seen_today and (datetime(2026, 11, 17).date(), 1) in seen_today
+
+
+def test_logged_mock_counts_for_readiness(coach):
+    """The report's log prefill, saved as is, is a clean timed mock for readiness criterion 5."""
+    from app import readiness, stats
+    from app.patterns import is_mock
+    m = coach.mock_start()
+    coach.mock_begin_solve(m["id"])
+    coach.mock_submit(m["id"], REF)
+    r = coach.mock_finish(m["id"], background=False)["report"]
+    pre = dict(r["log_prefill"])
+    assert pre.pop("direct") is True
+    e = coach.add_entry({**pre, "date": "2026-12-08", "cap": 45, "felt": ""})
+    saved = next(x for x in coach._log()["entries"] if x["name"] == pre["name"])
+    assert is_mock(saved) and stats.is_clean(saved)
+
+
+def test_scoring_resumes_after_restart(coach):
+    """Bug: a server restart mid-scoring left the mock in "scoring" forever (page polled, new mocks blocked)."""
+    m = coach.mock_start()
+    coach.mock_submit(m["id"], REF)
+    raw = M.load(coach.paths.mocks, m["id"])
+    raw["phase"] = "scoring"                                  # what a crash during _score leaves behind
+    M.save(coach.paths.mocks, raw)
+    fresh = Coach(coach.paths, clock=coach.clock, cli=FakeCLI(), transcriber=FakeWhisper())
+    fresh.mock_get(m["id"])                                   # the page's poll restarts scoring
+    for _ in range(100):
+        if M.load(coach.paths.mocks, m["id"])["phase"] == "done":
+            break
+        import time; time.sleep(0.05)
+    assert M.load(coach.paths.mocks, m["id"])["phase"] == "done" and not fresh.scoring
+
+
+def test_clip_timing_windows_and_phases(coach):
+    m = coach.mock_start()
+    mid = m["id"]
+    coach._clock["t"] = datetime(2026, 12, 8, 10, 0, 30)
+    coach.mock_clip(mid, b"a", "webm", "clarify")             # FakeWhisper: a 2 s question
+    raw = M.load(coach.paths.mocks, mid)
+    q = next(t for t in raw["transcript"] if t["who"] == "candidate")
+    assert (q["start"], q["end"]) == (28.0, 30.0)             # bug: the start was the arrival time
+    assert raw["quiet"][0] == [28.0, 30.0] and raw["quiet"][1][0] == 30.0
+    with pytest.raises(StoreError, match="followup clip"):
+        coach.mock_clip(mid, b"a", "webm", "followup")        # bug: clips were accepted in any phase
+    coach.mock_abandon(mid)
+    with pytest.raises(StoreError, match="abandoned"):
+        coach.mock_clip(mid, b"a", "webm", "clarify")
+
+
+def test_recording_drops_clip_and_interviewer_windows():
+    segs = [{"start": 10, "end": 12, "text": "my question again"}, {"start": 13, "end": 16, "text": "tts voice"},
+            {"start": 40, "end": 45, "text": "me thinking"}]
+    assert [s["text"] for s in M.drop_overlapping(segs, [[9, 12.5], [13, 17]])] == ["me thinking"]
+
+
+def test_signals_count_overlaps_once_and_only_the_candidate():
+    tr = [{"start": 0, "end": 60, "text": "a"}, {"start": 30, "end": 60, "text": "dup"},
+          {"start": 70, "end": 80, "text": "reply", "who": "interviewer"}]
+    s = M.signals(tr, [], "", 0, 100)
+    assert s["talk_share"] == 0.6                             # bug: overlapping segments were summed twice
+
+
+def test_recent_unclassified_mock_blocks_nothing():
+    c = cand("x", pattern=None, sub=None)
+    assert M.choose_problem([c], [1600, 1750], set(), set(), [None], random.Random(0)).slug == "x"
+
+
+def test_prefill_without_tests_uses_claudes_verdict(coach):
+    """Bug: when hidden tests couldn't run, the log prefill said "unsolved, bugs"."""
+    DATASET["add-two"]["asserts"], saved = [], DATASET["add-two"]["asserts"]
+    try:
+        coach.paths.lc_dataset.write_text(json.dumps({"problems": DATASET}))
+        m = coach.mock_start()
+        coach.mock_submit(m["id"], REF)
+        r = coach.mock_finish(m["id"], background=False)["report"]
+    finally:
+        DATASET["add-two"]["asserts"] = saved
+    assert r["tests"]["ran"] is False
+    assert r["log_prefill"]["solved"] is True and r["log_prefill"]["reason"] == ""
+
+
+def _only_problem(coach, slug, title):
+    """Make `slug` the only candidate: rated, asked by Google, NOT in LeetCodeDataset."""
+    coach.paths.ratings.write_text(json.dumps([{"rating": 1650, "title": title, "slug": slug}]))
+    coach.paths.company_freq.write_text(json.dumps({"fetched": "2026-12-08", "problems": {
+        slug: {"difficulty": "MEDIUM", "topics": ["design"], "freq": {"Google": {"30d": 80}}}}}))
+    coach.paths.lc_dataset.write_text(json.dumps({"problems": {}}))
+    coach.paths.interview_reports.write_text(json.dumps({"fetched": "2026-12-08", "posts": {}}))
+    from app.patterns import RatingsIndex
+    coach.base_index = RatingsIndex.load(coach.paths.ratings)   # loaded once at Coach creation
+    coach._mtime_cache.clear()
+    coach._heat_cache = None
+
+
+def test_design_problem_outside_the_dataset_is_mocked(coach, monkeypatch):
+    """Gap: design problems (LRU Cache, …) weren't in LeetCodeDataset, so mocks never picked them."""
+    from app import statement
+    _only_problem(coach, "lru-cache", "LRU Cache")
+    monkeypatch.setattr(coach, "_fetch_statement",
+                        lambda slug: statement.Statement("Design an LRU cache.", "class LRUCache:\n", False))
+    m = coach.mock_start()
+    assert m["slug"] == "lru-cache" and m["statement"] == "Design an LRU cache." and m["has_tests"] is False
+    coach.mock_submit(m["id"], "class LRUCache:\n    pass\n")
+    r = coach.mock_finish(m["id"], background=False)["report"]
+    assert r["tests"]["ran"] is False and "judge correctness by reading the code" in coach.cli.prompts[-1]
+
+
+def test_premium_problem_without_statement(coach, monkeypatch):
+    """Premium (user has LeetCode Premium): no statement without a login → read it on LeetCode;
+    the CLI is told which exact problem it is."""
+    from app import statement
+    _only_problem(coach, "max-stack", "Max Stack")
+    monkeypatch.setattr(coach, "_fetch_statement", lambda slug: statement.Statement(None, "", True))
+    m = coach.mock_start()
+    assert m["slug"] == "max-stack" and m["statement"] == ""
+    coach.mock_clip(m["id"], b"a", "webm", "clarify")
+    assert 'LeetCode problem "Max Stack"' in coach.cli.prompts[-1]
+
+
+def test_statement_html_to_text_and_fetch():
+    from app import statement
+    t = statement.html_to_text("<p>Given <code>nums</code>, return x<sup>2</sup>.</p><pre>Input: [1, 2]\n"
+                               "Output: 3</pre><ul><li>1 &lt;= n</li></ul>")
+    assert t == "Given nums, return x^2.\n\nInput: [1, 2]\nOutput: 3\n\n- 1 <= n"
+
+    def post(url, body, headers, timeout):
+        return {"data": {"question": {"isPaidOnly": True, "content": None, "codeSnippets": None}}}
+    assert statement.fetch("max-stack", post) == statement.Statement(None, "", True)
+
+
+def test_human_mock_counts_and_skip_week(coach):
+    """User, 2026-12-08: the AI mock is optional; a mock with a person counts the same way."""
+    assert coach.mock_status()["due"]["due"] is True
+    h = coach.mock_log_human({"company": "Google", "title": "LRU Cache", "url": "https://leetcode.com/problems/lru-cache/",
+                              "scores": {"communication": 3, "problem_solving": 3, "coding": 4, "verification": 2},
+                              "notes": "Missed the eviction edge case."})
+    assert h["kind"] == "human" and h["report"]["verdict"] == "hire"           # computed from 4 scores
+    assert h["log_prefill"]["topics"] == ["Mock"] and h["log_prefill"]["direct"] is True
+    st = coach.mock_status()
+    assert st["due"]["this_week"] == 1 and st["due"]["due"] is False and st["active"] is None
+    hist = coach.mock_history()
+    assert hist[0]["kind"] == "human" and hist[0]["scores"]["coding"] == 4 and hist[0]["tests"] == "—"
+    # partial scores + the interviewer's own verdict; no problem named → no log prefill
+    h2 = coach.mock_log_human({"date": "2026-12-01", "scores": {"coding": 2}, "verdict": "lean no hire"})
+    assert h2["report"]["verdict"] == "lean no hire" and "log_prefill" not in h2
+    with pytest.raises(StoreError):
+        coach.mock_log_human({"scores": {"coding": 7}})
+    with pytest.raises(StoreError):
+        coach.mock_log_human({"company": "Initech"})
+
+
+def test_skip_week_hides_the_suggestion(coach):
+    assert coach.mock_status()["due"]["due"] is True
+    st = coach.mock_skip_week()
+    assert st["due"]["due"] is False and st["due"]["skipped"] is True
+    coach._clock["t"] = datetime(2026, 12, 14, 9, 0, 0)        # next ISO week
+    assert coach.mock_status()["due"]["due"] is True
+    assert coach.mock_history() == []                          # the skips file isn't a mock
+
+
+def test_api_human_and_skip(coach):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    c = TestClient(create_app(coach=coach))
+    assert c.post("/api/mock/skip-week").json()["due"]["skipped"] is True
+    assert c.post("/api/mock/human", json={"title": "X", "scores": {"coding": 9}}).status_code == 422
+    assert c.post("/api/mock/human", json={"title": "X"}).json()["kind"] == "human"

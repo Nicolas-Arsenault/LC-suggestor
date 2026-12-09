@@ -71,6 +71,7 @@ class Coach(MockMixin):
         self.classifier = classify.Classifier(paths.classifications)
         self.transcriber = transcriber or speech.Transcriber(paths.data_dir / config_mod.MOCK.model_file)
         self.mock_lock = threading.Lock()
+        self.scoring: set[str] = set()   # mock ids with a live scoring thread (see MockMixin._resume_scoring)
         self.report_miner = reports_mod.ReportMiner(paths.interview_reports, config_mod.HEAT.companies,
                                                     today=self.today)
         self.importer = lc_profile.ProfileImporter(paths.solved, today=self.today,
@@ -169,11 +170,11 @@ class Coach(MockMixin):
         est = self._estimated_rating(entry)
         return est[0] if est else None
 
-    def _coverage(self, log: dict) -> coverage.Coverage:
+    def _coverage(self, log: dict, today: date | None = None) -> coverage.Coverage:
         """Subpattern coverage over the whole log (coverage.py); key subpatterns from the
-        classified big-tech problems' heat."""
+        classified big-tech problems' heat. `today` overrides the clock (readiness replay)."""
         key, share = coverage.key_subpatterns(self._classes(), self._heat()[0])
-        return coverage.compute(log["entries"], self.attempt_pairs, self._rating_of, self.today(), key, share)
+        return coverage.compute(log["entries"], self.attempt_pairs, self._rating_of, today or self.today(), key, share)
 
     def attempt_patterns(self, entry: dict) -> list[str]:
         out: list[str] = []
@@ -280,21 +281,21 @@ class Coach(MockMixin):
         return {"rated": len(self.base_index.by_slug), **c, "refining": self.refiner.status.to_dict(),
                 "accuracy": cal.get("mae"), "accuracy_note": cal.get("note", "")}
 
-    def _state(self, log: dict) -> CoachState:
+    def _state(self, log: dict, today: date | None = None) -> CoachState:
         if not self.paths.coach_log.exists():
             raise store.StoreError("lc-coach-log.json is required to seed band/focus")
-        return load_state(self.paths.coach_log, self._baseline(log), log["entries"], self.today(),
+        return load_state(self.paths.coach_log, self._baseline(log), log["entries"], today or self.today(),
                           self._freq())
 
     def _queue(self, log: dict) -> list[queue.QueueItem]:
         return queue.build_queue(log["entries"], self.index, self._coach().get("resolve_queue"))
 
-    def _evaluate(self, log: dict, state: CoachState) -> decisions.Evaluation:
-        cov = self._coverage(log)
+    def _evaluate(self, log: dict, state: CoachState, today: date | None = None) -> decisions.Evaluation:
+        cov = self._coverage(log, today)
         problems = self._readiness_problems()
         covered = set(cov.covered)
         return decisions.evaluate(
-            state, log["entries"], self._baseline(log), self.today(),
+            state, log["entries"], self._baseline(log), today or self.today(),
             freq=self._freq(), estimated=self._estimated_rating, patterns_of=self.attempt_patterns,
             missing={p: cov.missing(p) for p in cov.key},
             imported=[(r, ts, list(dict.fromkeys(p for p, _ in pairs))) for _, r, ts, pairs in self._imported(log)],
@@ -335,11 +336,11 @@ class Coach(MockMixin):
         self._mtime_cache["_readiness"] = (stamp, out)
         return out
 
-    def expected_readiness(self, log: dict, ev: decisions.Evaluation) -> dict:
+    def expected_readiness(self, log: dict, ev: decisions.Evaluation, today: date | None = None) -> dict:
         """Today/Progress: ≈ share of recent big-tech questions (goal range) you'd clean-solve."""
         problems = self._readiness_problems()
         r = expected.readiness(problems, {p: s.rating for p, s in ev.skills.items()},
-                               set(self._coverage(log).covered))
+                               set(self._coverage(log, today).covered))
         return {"value": None if r is None else round(r * 100), "problems": len(problems),
                 "range": [expected.EXPECTED.low, expected.EXPECTED.high]}
 
@@ -362,17 +363,14 @@ class Coach(MockMixin):
             points = [first + timedelta(days=i) for i in range(0, (end - first).days + 1, step_days)]
             if not points or points[-1] != end:
                 points.append(end)
-            real_clock = self.clock
-            try:
-                for d in points:
-                    sub_log = dict(log, entries=[e for e in log["entries"] if e.get("date", "") <= d.isoformat()])
-                    self.clock = lambda d=d: datetime.combine(d, datetime.min.time()).replace(hour=23)
-                    ev = self._evaluate(sub_log, self._state(sub_log))
-                    v = self.expected_readiness(sub_log, ev)["value"]
-                    if v is not None:
-                        out.append({"date": d.isoformat(), "value": v, "attempts": len(sub_log["entries"])})
-            finally:
-                self.clock = real_clock
+            # `today` is passed explicitly: never swap self.clock, which other requests and
+            # background jobs read concurrently (a swapped clock could date a saved entry wrong).
+            for d in points:
+                sub_log = dict(log, entries=[e for e in log["entries"] if e.get("date", "") <= d.isoformat()])
+                ev = self._evaluate(sub_log, self._state(sub_log, d), d)
+                v = self.expected_readiness(sub_log, ev, d)["value"]
+                if v is not None:
+                    out.append({"date": d.isoformat(), "value": v, "attempts": len(sub_log["entries"])})
         self._mtime_cache["_readiness_history"] = (stamp, out)
         return out
 
