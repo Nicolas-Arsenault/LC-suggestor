@@ -6,6 +6,10 @@
 
 const MOCK_AXES = [["communication", "Communication"], ["problem_solving", "Problem solving"],
                    ["coding", "Coding"], ["verification", "Verification"]];
+// OOD rounds (docs/ood_rubric.md)
+const OOD_AXES = [["requirements", "Requirements & scope"], ["modeling", "Object modeling"],
+                  ["design", "Design quality"], ["code", "Code"], ["communication", "Communication"]];
+const axesOf = (m) => (m.type === "ood" ? OOD_AXES : MOCK_AXES);
 
 function speak(text) {
   if (!("speechSynthesis" in window) || !text) return;
@@ -113,24 +117,37 @@ async function showMock() {
   const st = await api("/api/mock/status");
   if (st.active) return runMock(st.active, st);
   const hist = await api("/api/mock/history").catch(() => []);
+  const kind = sessionStorage.getItem("lc-mock-type") === "ood" ? "ood" : "coding";
   const company = h("select", {}, h("option", { value: "" }, "All big tech"),
     st.companies.map((c) => h("option", { value: c }, c)));
+  const label = kind === "ood" ? "Start OOD mock" : "Start mock";
   const go = h("button", { class: "primary", disabled: st.missing.length > 0, onclick: async () => {
     go.disabled = true; go.textContent = "Picking a problem…";
-    try { const m = await api("/api/mock/start", { method: "POST", body: { company: company.value } });
+    try { const m = await api("/api/mock/start", { method: "POST", body: { company: company.value, type: kind } });
           speak(m.intro); runMock(m.id, st); }
-    catch (err) { view.append(errorBox(err)); go.disabled = false; go.textContent = "Start mock"; }
-  } }, "Start mock");
+    catch (err) { view.append(errorBox(err)); go.disabled = false; go.textContent = label; }
+  } }, label);
   const r = st.reports;
-  const skip = st.due.due ? h("button", { class: "link secondary", onclick: async () => {
-    await api("/api/mock/skip-week", { method: "POST" }); showMock();
+  const due = kind === "ood" ? st.due_ood : st.due;
+  const noun = kind === "ood" ? "OOD mock" : "mock";
+  const skip = due.due ? h("button", { class: "link secondary", onclick: async () => {
+    await api("/api/mock/skip-week", { method: "POST", body: { type: kind } }); showMock();
   } }, "Skip this week") : null;
+  const tab = (k, text) => h("button", { class: k === kind ? "primary" : "secondary", "aria-pressed": String(k === kind),
+    onclick: () => { sessionStorage.setItem("lc-mock-type", k); showMock(); } }, text);
   render(
     h("h1", {}, "Mock interview"),
-    h("p", { class: "line" }, st.due.due ? "A mock is suggested this week (optional). " :
-        `${st.due.this_week}/${st.due.per_week} mocks this week${st.due.skipped ? " · skipped" : ""}. `,
-      h("span", { class: "muted small" }, st.due.last ? `Last: ${st.due.last}. ` : ""), skip),
-    h("p", { class: "muted small" },
+    h("div", { class: "row", role: "group", "aria-label": "Round type" }, tab("coding", "Coding"), tab("ood", "OOD / low-level design")),
+    h("p", { class: "line" }, due.due ? `${kind === "ood" ? "An OOD mock" : "A mock"} is suggested this week (optional). ` :
+        `${due.this_week}/${due.per_week} ${noun}s this week${due.skipped ? " · skipped" : ""}. `,
+      h("span", { class: "muted small" }, due.last ? `Last: ${due.last}. ` : ""), skip),
+    kind === "ood" ? h("p", { class: "muted small" },
+      `${st.ood_minutes} minutes, like an Amazon-style LLD round. You get a one-line prompt ("Design a parking lot."): ` +
+      "the requirements are vague on purpose, so ask out loud. Then write the core classes in Python while explaining your " +
+      `choices (nothing runs). After you submit, the interviewer asks ${st.followups} follow-ups about extending the design. ` +
+      `The report scores 5 rubric axes and checks which of the interviewer's requirements you covered. ` +
+      `${st.ood_bank} problems in the bank, plus questions from interview reports.`)
+    : h("p", { class: "muted small" },
       `${st.minutes} minutes, like a real round. Read the problem, ask clarifying questions out loud, talk through your approach, ` +
       `then code while thinking out loud (nothing runs). After you submit, the interviewer asks ${st.followups} follow-ups. ` +
       "You get a scored report: hidden tests, timings and the 4 rubric axes."),
@@ -139,32 +156,36 @@ async function showMock() {
       : null,
     h("label", {}, "Company (optional)"), company,
     go,
+    kind === "ood" && r.lld ? h("p", { class: "muted small" },
+      `OOD questions from interview reports: ${r.lld.posts} posts mention an LLD/OOD round, ${r.lld.read} read · ` +
+      `${r.lld.questions} questions, ${r.lld.in_bank} matched to the bank · ${r.lld.with_followups} with follow-ups.`) : null,
     h("p", { class: "muted small" }, r.posts
       ? `Interview reports (LeetCode Discuss): ${r.posts} posts, ${r.extracted} read · ${r.questions} coding questions, ` +
         `${r.mapped} matched to a LeetCode problem (${r.problems} distinct) · ${r.with_followups} with follow-ups` +
         `${r.job.running ? ` · updating (${r.job.phase}${r.job.source ? " " + r.job.source : ""})…` : ""}${r.job.stopped_reason ? ` · ${r.job.stopped_reason}` : ""}.`
       : "Interview reports are being collected in the background."),
-    humanForm(st),
+    humanForm(st, kind),
     hist.length ? h("section", {}, h("h1", {}, "Past mocks"), h("ul", { class: "plain" }, hist.slice(0, 10).map((x) =>
       h("li", {}, h("a", { class: "link", href: `#mock-${x.id}` },
-          `${x.date} · ${x.kind === "human" ? "human · " : ""}${x.company || "big tech"} · ${x.title}`),
-        h("span", { class: "muted" }, `${x.verdict || "—"}${x.kind === "human" ? "" : ` · tests ${x.tests}`}`))))) : null,
+          `${x.date} · ${x.type === "ood" ? "OOD · " : ""}${x.kind === "human" ? "human · " : ""}${x.company || "big tech"} · ${x.title || "—"}`),
+        h("span", { class: "muted" }, `${x.verdict || "—"}${x.kind === "human" || x.type === "ood" ? "" : ` · tests ${x.tests}`}`))))) : null,
   );
 }
 
 // A mock done with a person: what they told you. Counts toward the weekly mocks, history and graphs.
-function humanForm(st) {
+function humanForm(st, kind) {
   const f = {};
+  const axes = kind === "ood" ? st.ood_axes : st.axes;
   const inp = (k, attrs = {}) => (f[k] = h("input", attrs));
   const sel = (k, opts) => (f[k] = h("select", {}, h("option", { value: "" }, "—"), opts.map((o) => h("option", { value: o }, o))));
   const save = h("button", { class: "primary", type: "submit" }, "Save human mock");
   const form = h("form", { onsubmit: async (e) => {
     e.preventDefault(); save.disabled = true;
     const scores = {};
-    st.axes.forEach((a) => { if (f[a].value) scores[a] = Number(f[a].value); });
+    axes.forEach((a) => { if (f[a].value) scores[a] = Number(f[a].value); });
     try {
       const m = await api("/api/mock/human", { method: "POST", body: {
-        date: f.date.value, company: f.company.value, title: f.title.value.trim(), url: f.url.value.trim(),
+        type: kind, date: f.date.value, company: f.company.value, title: f.title.value.trim(), url: f.url.value.trim(),
         scores, verdict: f.verdict.value, notes: f.notes.value } });
       if (m.log_prefill && confirm("Saved. Log the problem you solved too?")) {
         sessionStorage.setItem("lc-prefill", JSON.stringify(m.log_prefill)); location.hash = "#log";
@@ -176,12 +197,12 @@ function humanForm(st) {
     h("label", {}, "Problem (optional)"), inp("title", { placeholder: "e.g. LRU Cache" }),
     h("label", {}, "Problem link (optional)"), inp("url", { placeholder: "https://leetcode.com/problems/…" }),
     h("p", { class: "muted small" }, "Scores the interviewer gave (1–4, optional):"),
-    h("div", { class: "row" }, st.axes.map((a) => h("div", {},
+    h("div", { class: "row" }, axes.map((a) => h("div", {},
       h("label", {}, a.replace("_", " ")), sel(a, ["1", "2", "3", "4"])))),
     h("label", {}, "Their verdict (optional)"), sel("verdict", st.verdicts),
     h("label", {}, "Feedback / notes"), (f.notes = h("textarea", { placeholder: "What they said, what to fix" })),
     save);
-  return h("details", {}, h("summary", {}, "Did a mock with a person? Log it"), form);
+  return h("details", {}, h("summary", {}, kind === "ood" ? "Did an OOD mock with a person? Log it" : "Did a mock with a person? Log it"), form);
 }
 
 async function runMock(mid, st) {
@@ -193,7 +214,10 @@ async function runMock(mid, st) {
     : h("p", { class: "notice" }, `${m.title}: the statement is premium-only, so read it on LeetCode: `,
         h("a", { class: "link", href: m.url, target: "_blank", rel: "noopener" }, "open the problem"),
         ". The interviewer knows the problem.");
-  const noTests = m.has_tests === false
+  const noTests = m.type === "ood"
+    ? h("p", { class: "muted small" }, "Object-oriented design round: the requirements are left vague on purpose. Ask about actors, use cases " +
+        "and constraints, state the scope you agree on, then write the core classes in Python and explain your choices.")
+    : m.has_tests === false
     ? h("p", { class: "muted small" }, "No hidden tests exist for this problem: the report judges correctness by reading your code.") : null;
   const qa = h("div", {}, m.qa.map((x) => h("p", { class: "small" }, h("b", {}, "You: "), x.q, h("br"), h("b", {}, "Interviewer: "), x.a)));
   const ask = talkButton("Ask a question (talk)", async (blob, ext) => {
@@ -242,7 +266,7 @@ async function runMock(mid, st) {
   };
   submitBtn.onclick = submit;
   render(
-    h("h1", {}, "Mock interview ", timer(m, st.minutes || 45, () => { if (!solveArea.hidden) submit(); })),
+    h("h1", {}, m.type === "ood" ? "OOD mock " : "Mock interview ", timer(m, (m.type === "ood" ? st.ood_minutes : st.minutes) || 45, () => { if (!solveArea.hidden) submit(); })),
     h("p", { class: "muted small" }, m.company ? `${m.company} round` : "Big-tech round"),
     statement, noTests,
     h("section", {}, h("h1", {}, "Clarifying questions"), qa, ask),
@@ -276,7 +300,7 @@ function followups(m) {
 
 async function waitReport(mid) {
   render(h("h1", {}, "Scoring your mock…"),
-    h("p", { class: "muted small" }, "Transcribing locally, running the hidden tests and scoring against the rubric: about 1–3 minutes."));
+    h("p", { class: "muted small" }, "Transcribing locally, checking the code and scoring against the rubric: about 1–3 minutes."));
   for (;;) {
     await new Promise((ok) => setTimeout(ok, 4000));
     if (!location.hash.startsWith("#mock")) return;
@@ -298,14 +322,21 @@ function renderReport(m) {
     m.error ? h("p", { class: "notice" }, m.error) : null,
     h("p", { class: "big" }, r.verdict || (m.kind === "human" ? "no verdict given" : "not scored")),
     r.summary ? h("p", { class: "line" }, r.summary) : null,
-    r.axes ? h("section", {}, h("h1", {}, "Rubric"), MOCK_AXES.filter(([k]) => r.axes[k]).map(([k, label]) => h("div", {},
+    r.axes ? h("section", {}, h("h1", {}, "Rubric"), axesOf(m).filter(([k]) => r.axes[k]).map(([k, label]) => h("div", {},
       h("p", { class: "line" }, h("b", {}, `${label}: ${r.axes[k].score}/4`)),
       h("ul", { class: "plain small" }, r.axes[k].evidence.map((e) => h("li", {}, e)))))) : null,
+    r.requirements && r.requirements.length ? h("section", {}, h("h1", {}, "Interviewer's requirements"),
+      h("ul", { class: "plain small" }, r.requirements.map((x) => h("li", {},
+        h("b", {}, x.status === "covered" ? "✓ covered" : x.status === "partial" ? "~ partial" : "✗ missed"), ` · ${x.requirement}`,
+        x.note ? h("span", { class: "muted" }, ` (${x.note})`) : null)))) : null,
     r.top_fixes.length ? h("section", {}, h("h1", {}, "Do differently next time"),
       h("ol", {}, r.top_fixes.map((x) => h("li", {}, x)))) : null,
     sig ? h("section", {}, h("h1", {}, "Facts"),
       h("ul", { class: "plain" },
-        h("li", {}, t.ran ? `Hidden tests: ${t.passed}/${t.total} passed` : `Hidden tests not run: ${t.reason}`),
+        r.facts ? h("li", {}, r.facts.parses
+          ? `Code parses: ${r.facts.classes.length} classes (${r.facts.classes.map((c) => c.name).join(", ") || "none"}), ${r.facts.lines} lines`
+          : `Code doesn't parse: ${r.facts.error}`)
+        : h("li", {}, t.ran ? `Hidden tests: ${t.passed}/${t.total} passed` : `Hidden tests not run: ${t.reason}`),
         h("li", {}, `Solve time: ${sig.solve_minutes} min · first code at ${sig.first_code_s === null ? "never" : fmt(sig.first_code_s)}`),
         h("li", {}, `Talking: ${Math.round(sig.talk_share * 100)}% of the solve time · silences ≥ 60 s: ` +
           (sig.silences.length ? sig.silences.map((g) => `${fmt(g.start)} (${g.length} s)`).join(", ") : "none"))),
@@ -317,6 +348,8 @@ function renderReport(m) {
     m.transcript.length ? h("details", {}, h("summary", {}, "Transcript"),
       h("pre", { class: "out small" }, m.transcript.map((s) => `[${fmt(s.start)}] ${s.who === "interviewer" ? "Interviewer" : "You"}: ${s.text}`).join("\n"))) : null,
     m.final_code ? h("details", {}, h("summary", {}, "Your code"), h("pre", { class: "out small code" }, m.final_code)) : null,
+    m.reference_design ? h("details", {}, h("summary", {}, "One reference design (awesome-low-level-design; other designs are just as valid)"),
+      h("pre", { class: "out small code" }, m.reference_design)) : null,
     r.log_prefill ? h("button", { class: "primary", onclick: () => {
       sessionStorage.setItem("lc-prefill", JSON.stringify(r.log_prefill)); location.hash = "#log";
     } }, "Log this mock") : null,

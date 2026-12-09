@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from . import catalog, heat
+from . import catalog, heat, lld
 from .config import DEFAULT_DATA_DIR, DataPaths
 from .store import load_json, save_json_atomic
 
@@ -95,6 +95,7 @@ def main(argv: list[str]) -> int:
         print("Created: " + ", ".join(created))
     heat.ensure_heat(paths)        # optional data: both warn and continue on failure
     catalog.ensure_catalog(paths)
+    lld.ensure(paths.lld_bank)     # OOD problem bank (GPL-3.0 source, local only); optional too
     return 0
 
 

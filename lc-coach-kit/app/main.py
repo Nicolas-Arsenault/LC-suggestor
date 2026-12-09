@@ -153,11 +153,11 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
 
     @app.post("/api/mock/start")
     def mock_start(body: dict[str, Any] = Body(default={})) -> dict:
-        return guard(coach.mock_start, str(body.get("company") or ""))
+        return guard(coach.mock_start, str(body.get("company") or ""), None, str(body.get("type") or "coding"))
 
     @app.post("/api/mock/skip-week")
-    def mock_skip_week() -> dict:
-        return guard(coach.mock_skip_week)
+    def mock_skip_week(body: dict[str, Any] = Body(default={})) -> dict:
+        return guard(coach.mock_skip_week, str(body.get("type") or "coding"))
 
     @app.post("/api/mock/human")
     def mock_human(body: dict[str, Any] = Body(...)) -> dict:
