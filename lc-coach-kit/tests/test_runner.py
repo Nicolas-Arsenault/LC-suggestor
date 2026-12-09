@@ -70,3 +70,47 @@ class Solution:
     d = R.run_tests("class MinStack:\n    def push(self, x): pass", CASES)
     assert not d.ran and "design" in d.reason
     assert not R.run_tests(TWO_SUM, []).ran
+
+
+HEADER = """
+from typing import *
+from collections import deque
+class TreeNode:
+    def __init__(self, val=0, left=None, right=None):
+        self.val = val; self.left = left; self.right = right
+def tree_node(values):
+    if not values:
+        return None
+    root = TreeNode(values[0]); q = deque([root]); i = 1
+    while q:
+        n = q.popleft()
+        if i < len(values) and values[i] is not None:
+            n.left = TreeNode(values[i]); q.append(n.left)
+        i += 1
+        if i < len(values) and values[i] is not None:
+            n.right = TreeNode(values[i]); q.append(n.right)
+        i += 1
+    return root
+"""
+DEPTH = """
+class Solution:
+    def maxDepth(self, root: Optional[TreeNode]) -> int:
+        return 0 if not root else 1 + max(self.maxDepth(root.left), self.maxDepth(root.right))
+"""
+ASSERTS = ["assert candidate(root=tree_node([3, 9, 20, None, None, 15, 7])) == 3",
+           "assert candidate(root=tree_node([])) == 0",
+           "assert candidate(root=tree_node([1, 2])) == 5"]
+
+
+def test_run_asserts_counts_each_case():
+    r = R.run_asserts(DEPTH, HEADER, "Solution().maxDepth", ASSERTS)
+    assert r.ran and r.passed == 2 and r.total == 3
+    assert r.results[2].error == "wrong answer" and r.results[2].args == [ASSERTS[2]]
+
+
+def test_run_asserts_timeout_and_syntax_error():
+    slow = DEPTH.replace("return 0 if", "while True: pass\n        return 0 if")
+    r = R.run_asserts(slow, HEADER, "Solution().maxDepth", ASSERTS[:2], timeout=0.5)
+    assert r.passed == 0 and r.results[0].error == "timeout" and r.results[1].error == "timeout"
+    bad = R.run_asserts("class Solution:\n    def maxDepth(self, root) -> int\n", HEADER, "Solution().maxDepth", ASSERTS)
+    assert bad.passed == 0 and "SyntaxError" in bad.results[0].error

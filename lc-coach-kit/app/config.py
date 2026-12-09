@@ -82,6 +82,16 @@ class DataPaths:
         return self.data_dir / "lc_catalog.json"
 
     @property
+    def lc_dataset(self) -> Path:
+        """LeetCodeDataset: statements + verified tests for mocks (app/lcdataset.py); git-ignored."""
+        return self.data_dir / "lc_dataset.json"
+
+    @property
+    def mocks(self) -> Path:
+        """One folder per mock interview (app/mock.py); git-ignored."""
+        return self.data_dir / "mocks"
+
+    @property
     def solved(self) -> Path:
         """Problems solved on LeetCode, imported from your profile (app/lc_profile.py); git-ignored."""
         return self.data_dir / "lc_solved.json"

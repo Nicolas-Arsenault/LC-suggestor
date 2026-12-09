@@ -15,6 +15,10 @@ Format (LeetCode Python): `class Solution` with one method, called as
 are built from LeetCode's list forms, and returned ones are converted back. Class-design problems
 ("MinStack" style, no `class Solution`) aren't run: run_tests returns ran=False with the reason.
 
+Dataset tests (run_asserts, used by mocks): LeetCodeDataset's own `assert candidate(...) == ...`
+statements, run one by one after the dataset's header (imports + ListNode/TreeNode helpers) and
+your code, with a per-assert alarm. Each assert is reported pass / wrong answer / error / timeout.
+
 Comparison: exact JSON equality, unless `any_order` (the outer list may be in any order; inner
 lists too when they're lists of lists) or a float within `tol`.
 """
@@ -199,5 +203,70 @@ def run_tests(code: str, cases: list[tuple[list, object]], any_order: bool = Fal
         got, err = run_one(code, method, args, timeout)
         ok = not err and same(exp, got, any_order)
         rep.results.append(TestResult(args, exp, got, ok, err))
+        rep.passed += ok
+    return rep
+
+
+ASSERT_HARNESS = r'''
+import json, signal, sys
+sys.setrecursionlimit(100000)
+payload = json.load(sys.stdin)
+ns = {}
+exec(payload["header"], ns)
+exec(open("solution.py").read(), ns)
+ns["candidate"] = eval(payload["entry"], ns)
+class _Timeout(Exception):
+    pass
+def _alarm(signum, frame):
+    raise _Timeout()
+signal.signal(signal.SIGALRM, _alarm)
+for i, stmt in enumerate(payload["asserts"]):
+    signal.setitimer(signal.ITIMER_REAL, payload["timeout"])
+    try:
+        exec(stmt, ns)
+        status, err = "pass", ""
+    except AssertionError:
+        status, err = "fail", "wrong answer"
+    except _Timeout:
+        status, err = "fail", "timeout"
+    except BaseException as exc:
+        status, err = "fail", f"{type(exc).__name__}: {str(exc)[:200]}"
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    print("__CASE__" + json.dumps({"i": i, "status": status, "error": err}), flush=True)
+'''
+
+
+def run_asserts(code: str, header: str, entry: str, asserts: list[str], timeout: float = 10.0,
+                total_timeout: float = 120.0) -> RunReport:
+    """Run dataset asserts against `code` in one isolated process (see module doc).
+    A crash before the first assert (syntax error, missing class) fails every case with its message."""
+    if not asserts:
+        return RunReport(False, "no hidden tests for this problem")
+    rep = RunReport(True, total=len(asserts))
+    seen: dict[int, dict] = {}
+    err_all = ""
+    with tempfile.TemporaryDirectory(prefix="lc-mock-") as tmp:
+        Path(tmp, "solution.py").write_text(code)
+        Path(tmp, "harness.py").write_text(ASSERT_HARNESS)
+        try:
+            proc = subprocess.run([sys.executable, "-I", "harness.py"], cwd=tmp, timeout=total_timeout,
+                                  input=json.dumps({"header": header, "entry": entry, "asserts": asserts,
+                                                    "timeout": timeout}),
+                                  capture_output=True, text=True, env={})
+            stdout, stderr = proc.stdout, proc.stderr
+        except subprocess.TimeoutExpired as exc:
+            stdout = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stderr, err_all = "", "timeout"
+        for line in stdout.splitlines():
+            if line.startswith("__CASE__"):
+                c = json.loads(line[len("__CASE__"):])
+                seen[c["i"]] = c
+        if not seen and not err_all:
+            err_all = (stderr.strip().splitlines() or ["no output"])[-1][:300]
+    for i, a in enumerate(asserts):
+        c = seen.get(i)
+        ok = bool(c and c["status"] == "pass")
+        rep.results.append(TestResult([a[:300]], None, None, ok, "" if ok else (c["error"] if c else err_all or "not run")))
         rep.passed += ok
     return rep
