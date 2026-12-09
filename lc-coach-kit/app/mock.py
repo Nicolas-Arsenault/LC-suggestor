@@ -51,8 +51,8 @@ def choose_problem(cands: list[Candidate], band: list[int], weak_patterns: set[s
     """Weighted draw (see module doc). `cands` are already filtered for repeats / class / dataset."""
     low, high = band
     diffs = {"Medium"} | ({"Hard"} if high >= 1850 else set())
-    pool = [c for c in cands if c.difficulty in diffs and (c.heat > 0 or c.reports)
-            and c.pattern not in set(recent_patterns)]
+    recent = {p for p in recent_patterns if p}          # an unclassified past mock blocks nothing
+    pool = [c for c in cands if c.difficulty in diffs and (c.heat > 0 or c.reports) and c.pattern not in recent]
     for widen in (0, 100, 200):
         inband = [c for c in pool if low - widen <= c.rating <= high + widen]
         if inband:
@@ -87,18 +87,36 @@ def signals(transcript: list[dict], snapshots: list[dict], starter: str, solve_s
     - solve_minutes: solve start → submit"""
     norm = " ".join(starter.split())
     first = next((s["t"] for s in snapshots if " ".join(s["code"].split()) not in ("", norm)), None)
-    segs = sorted((s for s in transcript if s["end"] >= solve_start_s), key=lambda s: s["start"])
+    segs = sorted((s for s in transcript if s["end"] >= solve_start_s and s.get("who", "candidate") == "candidate"),
+                  key=lambda s: s["start"])
     gaps, cur = [], solve_start_s
-    for s in segs:
-        if s["start"] - cur >= silence_s:
-            gaps.append({"start": round(cur), "length": round(s["start"] - cur)})
-        cur = max(cur, s["end"])
+    spoken = 0.0
+    for s in segs:            # intervals may overlap: count each second of speech once
+        a, b = max(s["start"], solve_start_s), min(s["end"], submit_s)
+        if a - cur >= silence_s:
+            gaps.append({"start": round(cur), "length": round(a - cur)})
+        if b > max(a, cur):
+            spoken += b - max(a, cur)
+        cur = max(cur, b)
     if submit_s - cur >= silence_s:
         gaps.append({"start": round(cur), "length": round(submit_s - cur)})
     span = max(1.0, submit_s - solve_start_s)
-    spoken = sum(max(0.0, min(s["end"], submit_s) - max(s["start"], solve_start_s)) for s in segs)
     return {"first_code_s": None if first is None else round(first), "silences": gaps,
             "talk_share": round(min(1.0, spoken / span), 2), "solve_minutes": round(span / 60, 1)}
+
+
+def speech_seconds(text: str, words_per_s: float = 2.5) -> float:
+    """How long speechSynthesis takes to say `text` (≈150 words/min) plus a second of lead-in."""
+    return round(len(text.split()) / words_per_s + 1.0, 1)
+
+
+def drop_overlapping(segments: list[dict], windows: list[list[float]]) -> list[dict]:
+    """Recording segments whose midpoint is inside a window (a push-to-talk clip, or the interviewer
+    speaking through the speakers) are duplicates or not the candidate: drop them."""
+    def inside(s: dict) -> bool:
+        mid = (s["start"] + s["end"]) / 2
+        return any(a <= mid <= b for a, b in windows)
+    return [s for s in segments if not inside(s)]
 
 
 def fmt_ts(sec: float) -> str:
@@ -155,13 +173,56 @@ def public(m: dict) -> dict:
     return {k: v for k, v in m.items() if k not in hidden}
 
 
-def due(history_: list[dict], today_iso: str, cfg: MockConfig = MOCK) -> dict:
-    """Twice a week: due when < per_week finished mocks this ISO week and the last is ≥ min_gap_days old."""
+def week_key(d) -> str:
+    y, w, _ = d.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def due(history_: list[dict], today_iso: str, cfg: MockConfig = MOCK, skipped: set[str] | None = None) -> dict:
+    """A suggestion, never a requirement (user, 2026-12-08: mocks are optional; human mocks count too).
+    Due when < per_week finished mocks (AI or human) this ISO week, the last is ≥ min_gap_days old,
+    and this week wasn't skipped."""
     from datetime import date
     today = date.fromisoformat(today_iso)
     done = [m for m in history_ if m.get("phase") == "done"]
-    week = [m for m in done if date.fromisoformat(m["date"]).isocalendar()[:2] == today.isocalendar()[:2]]
+    week = [m for m in done if week_key(date.fromisoformat(m["date"])) == week_key(today)]
     last = max((date.fromisoformat(m["date"]) for m in done), default=None)
     gap_ok = last is None or (today - last).days >= cfg.min_gap_days
-    return {"due": len(week) < cfg.per_week and gap_ok, "this_week": len(week), "per_week": cfg.per_week,
-            "last": last.isoformat() if last else None}
+    skip = week_key(today) in (skipped or set())
+    return {"due": len(week) < cfg.per_week and gap_ok and not skip, "this_week": len(week),
+            "per_week": cfg.per_week, "last": last.isoformat() if last else None, "skipped": skip}
+
+
+HUMAN_VERDICTS = ("strong hire", "hire", "lean hire", "lean no hire", "no hire", "")
+
+
+def human_record(fields: dict, mid: str, now_ms: int, today_iso: str, companies: tuple[str, ...]) -> dict:
+    """A mock done with a person (not this app): what they told you, stored like an AI mock so it
+    counts toward the weekly cadence, the history and the graphs. Scores are optional (1–4 per axis).
+    Raises ValueError on bad input."""
+    from datetime import date
+    d = str(fields.get("date") or today_iso)
+    date.fromisoformat(d)                                   # ValueError if malformed
+    company = str(fields.get("company") or "")
+    if company and company not in companies:
+        raise ValueError(f"unknown company {company!r}")
+    scores = {}
+    for a in AXES:
+        v = (fields.get("scores") or {}).get(a)
+        if v not in (None, ""):
+            if int(v) not in (1, 2, 3, 4):
+                raise ValueError(f"{a} must be 1-4")
+            scores[a] = int(v)
+    given = str(fields.get("verdict") or "")
+    if given not in HUMAN_VERDICTS:
+        raise ValueError(f"verdict must be one of {', '.join(v for v in HUMAN_VERDICTS if v)}")
+    title = str(fields.get("title") or "").strip()[:200]
+    return {"id": mid, "kind": "human", "date": d, "started_ts": now_ms, "company": company, "phase": "done",
+            "title": title or "Human mock", "slug": str(fields.get("slug") or ""), "url": str(fields.get("url") or ""),
+            "rating": fields.get("rating"), "pattern": None, "sub": None, "transcript": [], "followups": [],
+            "error": "",
+            "report": {"axes": {a: {"score": s, "evidence": []} for a, s in scores.items()} or None,
+                       "verdict": given or (verdict(scores) if len(scores) == len(AXES) else None),
+                       "summary": str(fields.get("notes") or "")[:3000], "top_fixes": [],
+                       "tests": {"ran": False, "reason": "human mock", "passed": 0, "total": 0, "results": []},
+                       "signals": None, "fail_reason": ""}}
