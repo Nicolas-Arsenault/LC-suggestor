@@ -262,6 +262,43 @@ READINESS = ReadinessConfig()
 
 
 @dataclass(frozen=True)
+class HeatSource:
+    """One company-frequency dataset repo (app/heat.py downloads every source and blends them).
+
+    - name: short id, used in the cache's "sources" block and in "missing" entries.
+    - repo_raw: base URL of the raw files; a file is <repo_raw>/<company dir>/<filename>.
+    - commits_api: GitHub API URL of the repo's latest commit; its date is the source's "as of"
+      date, which decides the staleness weight. A failed call → as_of None → full weight.
+    - window_files: (window key, filename) pairs. Window keys are shared by all sources.
+    - lower_dirs: company folders are lower-case ("google") instead of HeatConfig.companies' case.
+    """
+    name: str
+    repo_raw: str
+    commits_api: str
+    window_files: tuple[tuple[str, str], ...]
+    lower_dirs: bool = False
+
+
+# Checked 2026-12-08: liquidslr last updated 2026-10-20; snehasishroy holds data "as of 12 July"
+# 2026 (commit 2026-08-15). Both have no license: personal-use cache only, never committed.
+LIQUIDSLR = HeatSource(
+    name="liquidslr",
+    repo_raw="https://raw.githubusercontent.com/liquidslr/leetcode-company-wise-problems/main",
+    commits_api="https://api.github.com/repos/liquidslr/leetcode-company-wise-problems/commits?per_page=1",
+    window_files=(("30d", "1. Thirty Days.csv"), ("3mo", "2. Three Months.csv"),
+                  ("6mo", "3. Six Months.csv"), ("older", "4. More Than Six Months.csv")),
+)
+SNEHASISHROY = HeatSource(
+    name="snehasishroy",
+    repo_raw="https://raw.githubusercontent.com/snehasishroy/leetcode-companywise-interview-questions/master",
+    commits_api="https://api.github.com/repos/snehasishroy/leetcode-companywise-interview-questions/commits?per_page=1",
+    window_files=(("30d", "thirty-days.csv"), ("3mo", "three-months.csv"),
+                  ("6mo", "six-months.csv"), ("older", "more-than-six-months.csv")),
+    lower_dirs=True,
+)
+
+
+@dataclass(frozen=True)
 class HeatConfig:
     """Big-tech "heat" (app/heat.py): how often and how recently big tech asked each problem.
 
@@ -277,16 +314,17 @@ class HeatConfig:
       1 + batch_boost × min(1, heat / P), P = the boost_percentile of non-zero heats.
       Never-asked problems keep weight × 1: they're less likely, not excluded.
     - max_age_days: run.sh re-downloads the dataset when the cached copy is older than this.
+    - sources: the dataset repos, blended per company+window (user decision 2026-12-08: a second
+      source cuts the single-source risk). A source whose as-of date is more than
+      stale_gap_days older than the newest source's counts stale_weight instead of 1.
     """
-    repo_raw: str = "https://raw.githubusercontent.com/liquidslr/leetcode-company-wise-problems/main"
+    sources: tuple[HeatSource, ...] = (LIQUIDSLR, SNEHASISHROY)
+    stale_gap_days: int = 90
+    stale_weight: float = 0.5
     companies: tuple[str, ...] = (
         "Google", "Meta", "Amazon", "Microsoft", "Apple", "Uber", "Bloomberg", "LinkedIn", "Airbnb",
         "Netflix", "ByteDance", "TikTok", "DoorDash", "Stripe", "Databricks", "Snowflake", "Nvidia",
         "Salesforce", "Oracle", "Adobe",
-    )
-    window_files: tuple[tuple[str, str], ...] = (
-        ("30d", "1. Thirty Days.csv"), ("3mo", "2. Three Months.csv"),
-        ("6mo", "3. Six Months.csv"), ("older", "4. More Than Six Months.csv"),
     )
     window_weights: tuple[tuple[str, float], ...] = (
         ("30d", 1.0), ("3mo", 0.6), ("6mo", 0.35), ("older", 0.1),
@@ -295,7 +333,7 @@ class HeatConfig:
     batch_boost: float = 3.0
     boost_percentile: float = 0.9
     max_age_days: int = 30
-    min_problems: int = 200   # sanity check on a download
+    min_problems: int = 200   # sanity check on each source's download
 
 
 HEAT = HeatConfig()

@@ -9,12 +9,14 @@ import pytest
 
 from app import heat as H
 from app.batch import TAG_TO_PATTERN, generate_batch
-from app.config import DataPaths, HeatConfig
+from app.config import DataPaths, HeatConfig, HeatSource
 from app.patterns import PATTERN_FREQUENCY, RatingsIndex
 from app.state import CoachState
 
 HEADER = "Difficulty,Title,Frequency,Acceptance Rate,Link,Topics\n"
-CFG = HeatConfig(companies=("Google", "Meta"), window_files=(("30d", "a.csv"), ("older", "b.csv")),
+SRC = HeatSource("one", "https://raw.example/one", "https://api.example/one/commits",
+                 (("30d", "a.csv"), ("older", "b.csv")))
+CFG = HeatConfig(sources=(SRC,), companies=("Google", "Meta"),
                  window_weights=(("30d", 1.0), ("older", 0.1)), min_problems=2)
 
 
@@ -48,19 +50,116 @@ def test_parse_csv_slug_topics_and_bad_rows():
 
 def test_download_merges_companies_and_records_missing():
     data = H.download(fake_fetch, date(2026, 12, 8), CFG, log=lambda *_: None)
-    assert data["files"] == 3 and data["missing"] == ["Meta/b.csv"]
+    assert data["files"] == 3 and data["missing"] == ["one:Meta/b.csv"]
     assert data["problems"]["hot-greedy"]["freq"] == {"Google": {"30d": 100}, "Meta": {"30d": 50}}
     assert data["fetched"] == "2026-12-08"
 
 
 def test_download_too_small_or_network_error_raises():
     with pytest.raises(H.HeatError, match="looks wrong"):
-        H.download(fake_fetch, cfg=HeatConfig(companies=("Meta",), window_files=CFG.window_files,
-                                             min_problems=5), log=lambda *_: None)
+        H.download(fake_fetch, cfg=HeatConfig(sources=(SRC,), companies=("Meta",), min_problems=5),
+                   log=lambda *_: None)
     def boom(_):
         raise OSError("offline")
     with pytest.raises(H.HeatError, match="offline"):
         H.download(boom, cfg=CFG, log=lambda *_: None)
+
+
+# Second source: snehasishroy-style layout (lower-case folders, URL + "Frequency %", no topics).
+SRC2 = HeatSource("two", "https://raw.example/two", "https://api.example/two/commits",
+                  (("30d", "thirty.csv"), ("older", "old.csv")), lower_dirs=True)
+CFG2 = HeatConfig(sources=(SRC, SRC2), companies=("Google", "Meta"),
+                  window_weights=(("30d", 1.0), ("older", 0.1)), min_problems=2)
+HEADER2 = "ID,URL,Title,Difficulty,Acceptance %,Frequency %\n"
+
+
+def csv2_of(*rows):
+    return (HEADER2 + "".join(f"1,https://leetcode.com/problems/{s},T,{d},50.0%,{f}%\n"
+                              for d, s, f in rows)).encode()
+
+
+FILES2 = {
+    "google/thirty.csv": csv2_of(("Medium", "hot-greedy", 50.0), ("Hard", "only-two", 80.0)),
+    "meta/thirty.csv": csv2_of(("Medium", "hot-greedy", 100.0)),
+    # google/old.csv, meta/old.csv missing → 404
+}
+
+
+def commits(day):
+    return json.dumps([{"commit": {"committer": {"date": f"{day}T10:00:00Z"}}}]).encode()
+
+
+def fetch2(as_of_one="2026-10-20", as_of_two="2026-10-01"):
+    def f(url):
+        if url == SRC.commits_api:
+            return commits(as_of_one)
+        if url == SRC2.commits_api:
+            return commits(as_of_two)
+        if url.startswith(SRC2.repo_raw):
+            key = "/".join(url.split("/")[-2:])
+            if key not in FILES2:
+                raise H.NotFound(url)
+            return FILES2[key]
+        return fake_fetch(url)
+    return f
+
+
+def test_parse_csv_second_layout():
+    rows = H.parse_csv((HEADER2 + "146,https://leetcode.com/problems/lru-cache,LRU,Medium,45.1%,87.5%\n"
+                        "1,https://leetcode.com/problems/bad,B,Easy,1%,n/a\n"))
+    assert rows == [{"slug": "lru-cache", "difficulty": "MEDIUM", "freq": 87.5, "topics": []}]
+
+
+def test_second_source_uses_lower_case_folders():
+    assert H.file_url(SRC2, "Google", "thirty.csv") == "https://raw.example/two/google/thirty.csv"
+    assert H.file_url(SRC, "Google", "a b.csv") == "https://raw.example/one/Google/a%20b.csv"
+
+
+def test_blend_means_sources_that_have_the_file():
+    data = H.download(fetch2(), date(2026, 12, 8), CFG2, log=lambda *_: None)
+    p = data["problems"]
+    assert p["hot-greedy"]["freq"]["Google"]["30d"] == pytest.approx((100 + 50) / 2)
+    assert p["hot-greedy"]["freq"]["Meta"]["30d"] == pytest.approx((50 + 100) / 2)
+    assert p["hot-greedy"]["topics"] == ["array", "greedy"]             # topics from source one
+    assert p["only-two"]["freq"] == {"Google": {"30d": 40.0}}           # absent from one's file → 0 there
+    assert p["only-two"]["difficulty"] == "HARD" and p["only-two"]["topics"] == []
+    assert p["two-sum"]["freq"]["Google"]["30d"] == pytest.approx(50.0)
+    assert p["old-dp"]["freq"] == {"Google": {"older": 50}}             # only one has older files
+    assert data["sources"]["two"] == {"url": SRC2.repo_raw, "as_of": "2026-10-01", "weight": 1.0,
+                                      "files": 2, "problems": 2}
+    assert data["files"] == 5 and "two:Google/old.csv" in data["missing"]
+
+
+def test_stale_source_weighs_less():
+    data = H.download(fetch2(as_of_two="2026-07-12"), date(2026, 12, 8), CFG2, log=lambda *_: None)
+    assert data["sources"]["two"]["weight"] == 0.5 and data["sources"]["one"]["weight"] == 1.0
+    assert data["problems"]["hot-greedy"]["freq"]["Google"]["30d"] == pytest.approx((100 + 0.5 * 50) / 1.5, abs=1e-3)
+    assert H.source_weights({"a": "2026-10-20", "b": None}, CFG2) == {"a": 1.0, "b": 1.0}
+
+
+def test_failed_source_is_left_out_and_all_failing_raises():
+    def two_offline(url):
+        if url.startswith(SRC2.repo_raw):
+            raise OSError("offline")
+        return fetch2()(url)
+    msgs = []
+    data = H.download(two_offline, date(2026, 12, 8), CFG2, log=msgs.append)
+    assert list(data["sources"]) == ["one"] and data["source"] == [SRC.repo_raw]
+    assert data["problems"]["hot-greedy"]["freq"] == {"Google": {"30d": 100}, "Meta": {"30d": 50}}
+    assert any("two" in m and "offline" in m for m in msgs)
+    def boom(_):
+        raise OSError("offline")
+    with pytest.raises(H.HeatError, match="one.*offline.*two.*offline"):
+        H.download(boom, cfg=CFG2, log=lambda *_: None)
+
+
+def test_unknown_as_of_counts_as_fresh():
+    def no_api(url):
+        if "api.example" in url:
+            raise OSError("rate limited")
+        return fetch2()(url)
+    data = H.download(no_api, date(2026, 12, 8), CFG2, log=lambda *_: None)
+    assert data["sources"]["one"]["as_of"] is None and data["sources"]["two"]["weight"] == 1.0
 
 
 def test_heat_is_recency_weighted_and_boost_is_bounded():
