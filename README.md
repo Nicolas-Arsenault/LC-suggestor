@@ -12,8 +12,9 @@ Then open **http://127.0.0.1:8000**. Needs Python 3.12+.
 The first run sets up a virtualenv, installs dependencies, creates an empty practice log and downloads public
 LeetCode problem ratings ([zerotrac](https://github.com/zerotrac/leetcode_problem_rating)) once.
 It also downloads big-tech company question frequencies
-([liquidslr/leetcode-company-wise-problems](https://github.com/liquidslr/leetcode-company-wise-problems)) and
-refreshes them monthly, together with LeetCode's public problem list. Everything stays on your machine.
+([liquidslr/leetcode-company-wise-problems](https://github.com/liquidslr/leetcode-company-wise-problems) and
+[snehasishroy/leetcode-companywise-interview-questions](https://github.com/snehasishroy/leetcode-companywise-interview-questions),
+blended) and refreshes them monthly, together with LeetCode's public problem list. Everything stays on your machine.
 
 | Today | Batch | Progress |
 |---|---|---|
@@ -54,7 +55,8 @@ picks precise and filter exotic topics. Turn it off with `LC_AUTO_TAGS=0 ./run.s
 
 **Big-tech frequencies (automatic, external):** `./run.sh` downloads which problems Google, Meta, Amazon, Microsoft
 and 16 other big-tech companies asked, by recency (last 30 days counts most). It does this when the copy is missing or
-older than 30 days, and caches it in `data/company_freq.json`. Batches prefer problems big tech asked recently, and the
+older than 30 days, and caches it in `data/company_freq.json`. Two public repos are blended, and a much older one
+counts half, so one stale or wrong source can't skew it. If one of them fails, the other is used. Batches prefer problems big tech asked recently, and the
 focus choice uses how often each pattern is asked. If the download fails, the built-in frequencies are used.
 Refresh by hand: `.venv/bin/python -m app.heat data --force`.
 
