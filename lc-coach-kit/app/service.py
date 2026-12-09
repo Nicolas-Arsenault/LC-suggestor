@@ -15,11 +15,14 @@ import random
 import secrets
 import string
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 from . import batch as batch_mod
+from . import reports as reports_mod, speech
+from .mock_service import MockMixin
 from . import catalog, classify, coverage, dashboard_md, expected, lc_profile, decisions, estimate, heat, llm, queue, readiness, stats, store, tags
+from . import config as config_mod
 from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, core_patterns, normalize_slug, patterns_for_entry
 from .taxonomy import SUBPATTERNS, TAXONOMY, explicit_pairs
@@ -40,11 +43,12 @@ def new_id() -> str:
     return "".join(secrets.choice(_ID_ALPHABET) for _ in range(16))
 
 
-class Coach:
+class Coach(MockMixin):
     def __init__(self, paths: DataPaths, clock: Clock = datetime.now,
                  focus_picker: batch_mod.FocusPicker | None = None,
                  cli: llm.ClaudeCLI | None = None, tag_fetcher: tags.TagFetcher | None = None,
-                 auto_tags: bool = False, auto_estimates: bool = False, auto_classify: bool = False):
+                 auto_tags: bool = False, auto_estimates: bool = False, auto_classify: bool = False,
+                 transcriber: speech.Transcriber | None = None):
         """cli=None disables every LLM feature (tests, or no CLI installed). When a cli is given
         and no explicit focus_picker, batches ask the CLI to pick focus problems.
         auto_tags=True fetches LeetCode topic tags in the background automatically (see
@@ -65,6 +69,10 @@ class Coach:
         self.base_index = RatingsIndex.load(paths.ratings)  # zerotrac only
         self.refiner = estimate.EstimateRefiner(paths.estimates)
         self.classifier = classify.Classifier(paths.classifications)
+        self.transcriber = transcriber or speech.Transcriber(paths.data_dir / config_mod.MOCK.model_file)
+        self.mock_lock = threading.Lock()
+        self.report_miner = reports_mod.ReportMiner(paths.interview_reports, config_mod.HEAT.companies,
+                                                    today=self.today)
         self.importer = lc_profile.ProfileImporter(paths.solved, today=self.today,
                                                    on_done=self.auto_classify_problems)
         self.refresh_estimates()
@@ -334,6 +342,39 @@ class Coach:
                                set(self._coverage(log).covered))
         return {"value": None if r is None else round(r * 100), "problems": len(problems),
                 "range": [expected.EXPECTED.low, expected.EXPECTED.high]}
+
+    def readiness_history(self, step_days: int = 7) -> list[dict]:
+        """Progress graph: expected readiness % replayed at weekly points (from the first logged
+        attempt to today). Each point uses only the attempts logged up to that date and that
+        date as "today" (recency, coverage windows); imports, ratings data and the band are
+        today's, so early points are approximate. Cached until the log or data files change."""
+        log = self._log()
+        files = (self.paths.log, self.paths.classifications, self.paths.company_freq, self.paths.estimates,
+                 self.paths.solved)
+        stamp = (tuple(f.stat().st_mtime if f.exists() else None for f in files), self.today())
+        hit = self._mtime_cache.get("_readiness_history")
+        if hit and hit[0] == stamp:
+            return hit[1]
+        dates = sorted(e["date"] for e in log["entries"] if e.get("date"))
+        out: list[dict] = []
+        if dates:
+            first, end = date.fromisoformat(dates[0]), self.today()
+            points = [first + timedelta(days=i) for i in range(0, (end - first).days + 1, step_days)]
+            if not points or points[-1] != end:
+                points.append(end)
+            real_clock = self.clock
+            try:
+                for d in points:
+                    sub_log = dict(log, entries=[e for e in log["entries"] if e.get("date", "") <= d.isoformat()])
+                    self.clock = lambda d=d: datetime.combine(d, datetime.min.time()).replace(hour=23)
+                    ev = self._evaluate(sub_log, self._state(sub_log))
+                    v = self.expected_readiness(sub_log, ev)["value"]
+                    if v is not None:
+                        out.append({"date": d.isoformat(), "value": v, "attempts": len(sub_log["entries"])})
+            finally:
+                self.clock = real_clock
+        self._mtime_cache["_readiness_history"] = (stamp, out)
+        return out
 
     def _decide_and_save(self, log: dict) -> decisions.Evaluation:
         """Re-evaluate after a change, apply fired decisions, persist state, refresh the md mirror."""

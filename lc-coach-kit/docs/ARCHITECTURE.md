@@ -26,6 +26,8 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/classify.py` | Claude CLI classifies problems into (pattern, subpattern), cached; background job. |
 | `app/coverage.py` | Key subpatterns (by heat), coverage from cold-clean on-time solves, focus targets, maintenance. |
 | `app/expected.py` | Expected readiness (share of recent big-tech questions you'd clean-solve) and per-pattern gains that drive focus. |
+| `app/runner.py` | Runs a LeetCode-style Python solution against hidden tests in a subprocess (mock reports only). |
+| `app/speech.py` | Local speech-to-text for mocks: ffmpeg + whisper.cpp; audio stays on the Mac. |
 | `app/lc_profile.py` | Imports the problems you've solved on LeetCode (session cookie, never stored) into `data/lc_solved.json`, as light rating evidence. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
@@ -524,6 +526,112 @@ This turns that goal into one number, and focus picks the pattern that raises it
   - The learner model is made up. Only the ordering of the strategies is meaningful, not the absolute numbers.
   - The coach serves problems ~+106 above the true level at the start. Its pattern ratings start at the band
     floor and only learn the real level from your results.
+## Mock interviews (`mock.py`, `mock_service.py`, `reports.py`, `lcdataset.py`, `runner.py`, `speech.py`)
+User decisions 2026-12-08:
+- **Cadence:** 2 voice mocks per week.
+- **Rubric:** the standard big-tech rubric (`docs/mock_rubric.md`).
+- **Speech:** local Whisper; audio never leaves the Mac.
+- **Phases:** structured.
+- **Language:** Python.
+- **Code:** never run during the mock, like a real round. Hidden tests run after submit, only for the report.
+- **Problems:** real past interview questions plus their follow-ups. They come from company frequency, boosted by
+  recent interview reports.
+- **Company:** optional; one company can be chosen, otherwise all big tech.
+
+**Flow** (page `#mock`, `static/mock.js`; ≈ 45 min, `MockConfig.minutes`):
+1. **Start.** `POST /api/mock/start {company}`: the problem is picked (below), the statement shown, the interviewer
+   intro read aloud by the browser's `speechSynthesis`, and the timer started.
+2. **Clarify.** Push-to-talk clips go to `/clip?purpose=clarify` and are transcribed by Whisper. The CLI
+   interviewer answers with facts about the problem, never hints (`llm.interviewer_reply`), and the answer is spoken.
+3. **Solve.** *I'm ready* (`/begin`) starts the recording. MediaRecorder uploads 10 s chunks to `/chunk`. A page
+   reload starts a new recording *part* stamped with the mock time, so earlier audio stays intact and timestamps
+   stay right. The code is snapshotted every 30 s (`/snapshot`) and saved in localStorage. *Submit* or the timer
+   ends the phase (`/submit`).
+4. **Follow-ups.** There are `MockConfig.followups` (2) spoken questions (`llm.mock_followups`). Sources, in order:
+   follow-ups reported in real interviews for this problem (that company's first), the standard follow-ups Claude
+   knows, then the app's data (sibling subpatterns, LeetCode similar questions, your uncovered key subpatterns).
+   You answer by push-to-talk.
+5. **Report** (`/finish`, background, about 1–3 min; the page polls `GET /api/mock/<id>`):
+   - Whisper transcribes the parts, then the audio is deleted (`keep_audio` False).
+   - Hidden tests run, and local **signals** are measured: first code, silences ≥ 60 s, talk share, solve time.
+   - `llm.score_mock` scores the 4 axes 1–4. Each axis needs quoted evidence, and the measured facts can't be
+     contradicted.
+   - The verdict is computed locally from the rubric thresholds (`mock.verdict`).
+   - *Log this mock* prefills the Log: topic `Mock` + the subpattern; solved = all tests pass; reason = the CLI's
+     fail reason.
+
+**Problem choice** (`mock.choose_problem`):
+- **Candidates:** problems in LeetCodeDataset (they have a statement and verified tests) that are:
+  - never attempted, served, imported, or used in a finished mock (an abandoned mock frees its problem)
+  - not premium
+  - interview-class
+  - MEDIUM, or HARD once the band top is ≥ 1850
+  - rated inside the band; it widens by 100 twice if empty
+  - not in a pattern from the last 4 finished mocks
+- **Weight:** heat × 2 if reported recently × 2 if the pattern isn't passing × 2 if the subpattern is an
+  uncovered key one.
+  - Heat covers all big tech, or only the chosen company (`heat.compute` with that one company).
+  - The report count also only counts that company's reports when one is chosen.
+
+**Interview reports** (`reports.py`, `data/interview_reports.json`):
+- **Source:** LeetCode Discuss posts tagged `interview` (`ugcArticleDiscussionArticles`, newest first, at most
+  3,000 ≈ 7.5 months, kept ≤ 240 days).
+- **Company filter:** done client-side, because Discuss's own company filter is unreliable. A post is kept when a
+  `HeatConfig.companies` name appears as a token in its tags or title (Meta also as "facebook").
+- **Content:** each post's content (≤ 4,000 chars) is fetched at 1 request/s.
+- **Extraction:** `llm.extract_reports` reads chunks of 6 and returns per post the coding problems asked, the
+  LeetCode slug only when confident (checked against the catalog; unknown → ""), and the reported follow-ups.
+- **Refresh:** weekly at server start, or when extraction is unfinished (`LC_AUTO_REPORTS=0` turns it off;
+  `POST /api/reports/mine` by hand).
+- **Stops:** after 3 failed CLI calls (content is kept for the next run) or on HTTP 403/429.
+- **First run (2026-12-08):** 260 big-tech posts. Many contain no coding question (chances, OA prep), so they
+  extract to `[]`.
+
+**Statements and tests** (`lcdataset.py`, `data/lc_dataset.json`, 37 MB, git-ignored):
+- **Source:** [newfacade/LeetCodeDataset](https://huggingface.co/datasets/newfacade/LeetCodeDataset) (Apache-2.0):
+  2,869 problems up to 2025-03, each with a statement, Python starter, reference solution and about 100 asserts.
+  We keep ≤ 60 asserts.
+- **Use:** statements and tests only. It does **not** choose problems.
+- **Coverage:** 85–90% of the hot big-tech problems in a band. Newer problems simply can't be mocked.
+- **Setup:** `python -m app.lcdataset`.
+- **Check:** all 150 sampled references pass their own asserts. Their headers import `sortedcontainers`, hence the
+  requirement.
+
+**Runner** (`runner.run_asserts`):
+- **How it runs:** the dataset header, then your code, then `candidate = eval(entry)`, then each assert with its own
+  `setitimer` timeout (10 s, `MockConfig.test_timeout`; 120 s in total).
+- **Process:** a `python3 -I` process with no environment variables, in a fresh temp dir.
+- **Limits:** this guards against hangs and accidents, but it is **not** a security sandbox. Only your own code and
+  the dataset's code run.
+- **Older path:** `run_tests` (JSON args + `ListNode`/`TreeNode` conversion) remains for problems without asserts.
+
+**Speech** (`speech.py`):
+- **Pipeline:** `ffmpeg` (webm → 16 kHz mono wav), then `whisper-cli -m data/models/ggml-small.en.bin -oj`, giving
+  timestamped segments.
+- **Setup:** `brew install whisper-cpp`, then `python -m app.speech --install-model` (466 MB). The Mock page lists
+  whatever is missing (Whisper, model, dataset, CLI) and won't start until it's there.
+- **Model choice:** `small.en` over `base.en`, for better recognition of technical words.
+
+**Storage:** `data/mocks/<id>/mock.json` (git-ignored) holds the problem, Q&A, snapshots, transcript, follow-ups
+and report. The reference solution and asserts are never sent to the browser (`mock.public`). Ids are generated
+server-side and checked, so a path can't escape the folder.
+
+**Twice a week** (`mock.due`): a mock is due when fewer than 2 are finished this ISO week and the last one is ≥ 2
+days old. Today shows a card (`static/charts.js`).
+
+**Progress graphs** (`GET /api/progress/history`, `static/charts.js`, inline SVG):
+- **Readiness %:** expected readiness replayed weekly. Each point uses only the attempts logged by that date, with
+  that date as "today". Imports, the heat/estimate data and the band are today's, so early points are approximate.
+- **Mock scores:** the 4 rubric axes per finished mock.
+- **Accessibility:** a legend plus a table view for each chart. The colors are dataviz reference slots 1–4,
+  validated for light and dark mode.
+
+**Limits:**
+- Interviewer replies take about 10–20 s (one CLI call), so there are no interruptions mid-solve.
+- Rubric scores are Claude's judgement anchored to quoted evidence; tests and timings are facts.
+- Whisper can mishear code terms, so the transcript is shown with the report.
+- Mock scores don't move ratings until you log the mock.
+
 ## LeetCode history import (`lc_profile.py`)
 **Why (user, 2026-12-08):** the log only covers practice since the app. Earlier LeetCode solves show which patterns
 you've already touched.

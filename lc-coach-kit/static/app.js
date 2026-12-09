@@ -402,10 +402,11 @@ function editEntry(e) {
 const ROUTES = { today: showToday, batch: showBatch, log: showLog, progress: showProgress, entries: showEntries };
 window.LC_ROUTES = ROUTES;  // later milestones register extra screens here
 async function route() {
-  const name = (location.hash || "#today").slice(1);
+  const name = (location.hash || "#today").slice(1).split("-")[0];   // "#mock-<id>" → the mock route
   const fn = ROUTES[name] || showToday;
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === name));
   try { await fn(); } catch (err) { render(errorBox(err)); }
 }
 window.addEventListener("hashchange", route);
-route();
+// First render after every script (mock.js, charts.js) has registered/wrapped its routes.
+document.addEventListener("DOMContentLoaded", route);

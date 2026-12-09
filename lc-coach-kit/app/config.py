@@ -82,6 +82,21 @@ class DataPaths:
         return self.data_dir / "lc_catalog.json"
 
     @property
+    def lc_dataset(self) -> Path:
+        """LeetCodeDataset: statements + verified tests for mocks (app/lcdataset.py); git-ignored."""
+        return self.data_dir / "lc_dataset.json"
+
+    @property
+    def interview_reports(self) -> Path:
+        """Interview reports mined from LeetCode Discuss (app/reports.py); git-ignored."""
+        return self.data_dir / "interview_reports.json"
+
+    @property
+    def mocks(self) -> Path:
+        """One folder per mock interview (app/mock.py); git-ignored."""
+        return self.data_dir / "mocks"
+
+    @property
     def solved(self) -> Path:
         """Problems solved on LeetCode, imported from your profile (app/lc_profile.py); git-ignored."""
         return self.data_dir / "lc_solved.json"
@@ -412,6 +427,26 @@ class ExpectedConfig:
 
 
 EXPECTED = ExpectedConfig()
+
+
+@dataclass(frozen=True)
+class MockConfig:
+    """Voice mock interviews (app/mock.py, speech.py, runner.py), user decision 2026-12-08.
+    minutes: the round length (auto-submit). followups: spoken follow-up questions after submit.
+    per_week / min_gap_days: "Mock due" on Today. test_timeout: seconds per hidden test.
+    model_file: Whisper model under data/. keep_audio: keep recordings after transcription.
+    recent_patterns: no pattern repeats from this many previous mocks."""
+    minutes: int = 45
+    followups: int = 2
+    per_week: int = 2
+    min_gap_days: int = 2
+    test_timeout: float = 10.0
+    model_file: str = "models/ggml-small.en.bin"
+    keep_audio: bool = False
+    recent_patterns: int = 4
+
+
+MOCK = MockConfig()
 
 
 @dataclass(frozen=True)
