@@ -70,12 +70,28 @@ async function showToday() {
       : null,
     h("p", { class: "line" }, `${t.readiness_met}/${t.readiness_total} criteria met`,
       h("a", { class: "link small", href: "#progress", style: "margin-left:10px" }, "details")),
+    ...knightSection(t.knight),
     h("h1", {}, "Re-solves"),
     h("p", { class: "line" }, t.due_count === 0 ? "Nothing due." : `${t.due_count} re-solve${t.due_count > 1 ? "s" : ""} due.`,
-      t.due_count > 2 ? h("span", { class: "muted small" }, " Each batch includes the 2 most overdue.") : null),
+      t.due_count > 2 ? h("span", { class: "muted small" }, " Each batch includes 2.") : null),
     start,
     h("a", { class: "link secondary", href: "#log" }, "Log a solve"),
   );
+}
+
+// Knight push (contests.py): rating vs the approximate cutoff, and a nudge when there's no recent contest.
+function knightSection(k) {
+  if (!k || !k.enabled) return [];
+  return [
+    h("h1", {}, "Knight"),
+    h("p", { class: "line" }, k.to_go ? `${k.rating} → about ${k.target}` : `${k.rating}: past the approximate cutoff (${k.target})`,
+      h("span", { class: "muted" }, ` · ${k.live_count} live contest${k.live_count === 1 ? "" : "s"} logged`),
+      h("a", { class: "link small", href: "#contest", style: "margin-left:10px" }, "contests"),
+      k.remind ? h("br") : null,
+      k.remind ? h("span", { class: "muted small" }, k.days_since_live === null
+        ? "No live contest logged yet. On contest days, the contest replaces the batch."
+        : `Last live contest: ${k.days_since_live} days ago. On contest days, the contest replaces the batch.`) : null),
+  ];
 }
 
 // ---------- Batch ----------
@@ -117,7 +133,10 @@ const KINDS = ["core", "stretch", "redo", "drill"];
 // How it felt (scores: hard ×0.9, struggled ×0.8; struggled also doesn't cover the subpattern).
 const FELT = [["easy", "Easy"], ["ok", "OK"], ["hard", "Hard"], ["struggled", "Struggled"]];
 
-function entryForm(initial, onSave, saveLabel = "Save") {
+// requireMinutes: new problems (core/stretch) need a time, because contests and interviews are timed.
+// Off when editing: older entries may have none.
+const NEW_KINDS = ["core", "stretch"];
+function entryForm(initial, onSave, { saveLabel = "Save", requireMinutes = false } = {}) {
   const v = { name: "", url: "", rating: "", kind: "core", topics: [], time: "", cap: 30,
               wrong: 0, solved: true, hint: false, reason: "", note: "", felt: "",
               date: localDate(), ...initial };
@@ -168,6 +187,11 @@ function entryForm(initial, onSave, saveLabel = "Save") {
     input("url", { type: "hidden" }),
     h("button", { class: "primary", type: "submit" }, saveLabel),
   );
+  if (requireMinutes) {
+    const sync = () => { f.time.required = NEW_KINDS.includes(f.kind.value); };
+    f.kind.addEventListener("change", sync);
+    sync();
+  }
   // Classification (Claude CLI, background): shown so a wrong one can be corrected. A pick is
   // saved as a subpattern topic (e.g. "Two heaps"), which wins over the classification.
   const loadClass = async () => {
@@ -215,7 +239,7 @@ async function showLog() {
       h("button", { class: "link secondary", onclick: showLog }, "Log another"));
   };
   const showForm = (values, banner) =>
-    render(title, banner || null, entryForm(values, save),
+    render(title, banner || null, entryForm(values, save, { requireMinutes: true }),
       h("p", { class: "small muted" }, "Check the fields, then save."));
 
   // A finished mock prefills every field from its report: straight to the form (a free-text
@@ -405,8 +429,98 @@ function editEntry(e) {
   }), h("a", { class: "link secondary", href: "#entries" }, "Cancel"));
 }
 
+// ---------- Contests (contests.py) ----------
+function contestForm() {
+  const name = h("input", { required: true, placeholder: "Weekly Contest 530" });
+  const day = h("input", { type: "date", value: localDate(), max: localDate(), required: true });
+  const rating = h("input", { type: "number", min: 1, max: 5000 });
+  const kind = h("select", { onchange: () => {
+    rating.disabled = kind.value === "virtual";
+    if (rating.disabled) rating.value = "";
+  } }, h("option", { value: "live" }, "Live (rated)"), h("option", { value: "virtual" }, "Virtual (practice)"));
+  const num = (x) => (x.value === "" ? null : Number(x.value));
+  const qs = [1, 2, 3, 4].map((n) => {
+    const label = (what) => ({ "aria-label": `Q${n} ${what}` });
+    const q = {
+      url: h("input", { placeholder: "LeetCode link", ...label("link") }),
+      solved: h("input", { type: "checkbox", ...label("solved") }),
+      minutes: h("input", { type: "number", min: 0, ...label("minutes spent") }),
+      wrong: h("input", { type: "number", min: 0, value: 0, ...label("wrong attempts") }),
+      reason: h("select", label("miss reason"), REASONS.map(([v, txt]) => h("option", { value: v }, v ? txt : "—"))),
+    };
+    q.node = h("fieldset", { class: "question" },
+      h("legend", {}, `Q${n}`), q.url,
+      h("label", { class: "check" }, q.solved, "Solved"),
+      h("div", { class: "row" },
+        h("div", {}, h("label", {}, "Minutes on it"), q.minutes),
+        h("div", {}, h("label", {}, "Wrong"), q.wrong),
+        h("div", {}, h("label", {}, "If missed, why"), q.reason)));
+    return q;
+  });
+  const status = h("div", {});
+  const form = h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector("button[type=submit]");
+    btn.disabled = true; status.replaceChildren();
+    try {
+      await api("/api/contests", { method: "POST", body: {
+        name: name.value.trim(), date: day.value, kind: kind.value, rating_after: num(rating),
+        questions: qs.map((q) => ({ url: q.url.value.trim(), solved: q.solved.checked, minutes: num(q.minutes),
+                                    wrong: num(q.wrong) ?? 0, reason: q.reason.value })) } });
+      await showContest();
+    } catch (err) { status.replaceChildren(errorBox(err)); btn.disabled = false; }
+  } },
+    h("label", {}, "Contest"), name,
+    h("div", { class: "row" },
+      h("div", {}, h("label", {}, "Type"), kind),
+      h("div", {}, h("label", {}, "Date"), day),
+      h("div", {}, h("label", {}, "New rating, if out"), rating)),
+    qs.map((q) => q.node),
+    status,
+    h("button", { class: "primary", type: "submit" }, "Save contest"),
+    h("p", { class: "small muted" }, "The first question you didn't solve comes back as a re-solve the next day."));
+  return form;
+}
+
+async function showContest() {
+  const { summary: s, contests } = await api("/api/contests");
+  const stats = [s.avg_solved !== null ? `${s.avg_solved} of 4 solved on average` : null,
+                 s.median_q12 !== null ? `Q1+Q2 in ${s.median_q12} min (median)` : null].filter(Boolean).join(" · ");
+  render(
+    h("section", {},
+      h("h1", {}, "Contest rating"),
+      h("p", { class: "big" }, s.rating),
+      h("p", { class: "line muted" }, `Knight is about ${s.target} (top 25%, so the cutoff moves)`,
+        stats ? h("br") : null, stats ? h("span", { class: "small" }, stats) : null),
+      s.checkpoint_reached ? h("p", { class: "notice" },
+        `${s.live_count} live contests logged: time to review whether speed on Q1+Q2 or solving Q3 is holding you back.`) : null),
+    h("section", {}, h("h1", {}, "Log a contest"), contestForm()),
+    h("section", {},
+      h("h1", {}, `History (${contests.length})`),
+      contests.length ? h("ul", { class: "plain" }, contests.map((c) => h("li", {},
+        h("span", {}, `${c.date} · ${c.name}${c.kind === "virtual" ? " (virtual)" : ""}`),
+        h("span", { class: "muted" },
+          [`${c.solved_count}/4`, c.q12_minutes !== null ? `Q1+Q2 ${c.q12_minutes} min` : null, c.rating_after].filter((x) => x !== null).join(" · "), " ",
+          c.kind === "live" ? [h("button", { class: "link", onclick: async () => {
+            const typed = prompt(`Your rating after ${c.name}:`, c.rating_after ?? "");
+            if (typed === null) return;
+            try {
+              await api(`/api/contests/${encodeURIComponent(c.id)}/rating`, { method: "PUT",
+                body: { rating_after: typed.trim() === "" ? null : Number(typed) } });
+              showContest();
+            } catch (err) { view.append(errorBox(err)); }
+          } }, c.rating_after === null ? "Add rating" : "Edit rating"), " "] : null,
+          h("button", { class: "link", onclick: async () => {
+            if (!confirm(`Delete "${c.name}"?`)) return;
+            await api(`/api/contests/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+            showContest();
+          } }, "Delete"))))) : h("p", { class: "muted small" }, "None yet.")),
+  );
+}
+
 // ---------- router ----------
-const ROUTES = { today: showToday, batch: showBatch, log: showLog, progress: showProgress, entries: showEntries };
+const ROUTES = { today: showToday, batch: showBatch, log: showLog, progress: showProgress, entries: showEntries,
+                 contest: showContest };
 window.LC_ROUTES = ROUTES;  // later milestones register extra screens here
 async function route() {
   const name = (location.hash || "#today").slice(1).split("-")[0];   // "#mock-<id>" → the mock route

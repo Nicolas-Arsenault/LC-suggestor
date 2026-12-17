@@ -27,6 +27,7 @@ blended) and refreshes them monthly, together with LeetCode's public problem lis
 - rates each pattern and keeps you on the one that matters most for interviews
 - schedules spaced re-solves of your misses
 - parses your plain-words solve reports into log entries (optional, via the Claude Code CLI)
+- pushes toward LeetCode's Knight badge: shorter daily batches, timed solves and a contest log
 
 ## Privacy: what is (not) in this repo
 The repo is public. Personal data and the original coaching-kit prompts are **git-ignored**
@@ -151,15 +152,27 @@ All milestones so far are built:
 21. simulation; rating-based band lowering; focus blocks
 22. band raises on recent solve rate; "felt" field; weakness slot
 23. import LeetCode solved history (light evidence)
+24. Knight push: 3 + 2 daily batch, contest log, required minutes
 
 ## Daily use
-1. **Today** → *Start today's batch*: 6 new problems (4 focus + 2 mixed, no topics shown) plus up to 2 due re-solves.
+1. **Today** → *Start today's batch*: 3 new problems (focus, mixed and contest, no topics shown) plus up to 2 due
+   re-solves, about 2 hours.
    The batch stays (saved in `data/current_batch.json`) until you've logged every problem in it; then *Start next batch*.
 2. Solve cold, using the pre-code gate and the trace ritual (shown under the batch).
 3. **Log** from a batch row. Describe it in plain words (the CLI fills the form) or *enter manually*, then **Save**.
-   On a miss the re-solve is scheduled (3d → 7d → 16d).
+   On a miss the re-solve is scheduled (3d → 7d → 16d). Minutes are required for new problems.
 4. **Progress**: readiness checklist, pattern ratings, weaknesses, queue, entries (edit/delete),
    and topic tag status.
+
+**Knight push (on by default).** LeetCode's Knight badge goes to the top 25% of contest ratings, roughly 1850, and only
+live contests move that rating.
+- **Contest days:** do the contest instead of the batch, then log it on **Contest**: which questions you solved,
+  minutes, wrong attempts, and your new rating (you can add it later).
+- **The next day** starts with the first question you didn't solve.
+- **Today** shows your rating against the approximate cutoff and reminds you after 7 days without a live contest.
+- Contest results don't change your pattern ratings or band.
+- To go back to 6-problem interview batches, set `KnightConfig.enabled = False` in `app/config.py`. Your starting
+  rating and the cutoff are set there too.
 
 **How focus and band move.** Every pattern has a rating on the problem-rating scale, from your results
 (harder problems and recent attempts count more; old pre-app history counts half). A pattern *passes* the band

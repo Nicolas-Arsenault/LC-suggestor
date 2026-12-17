@@ -87,3 +87,8 @@ svg.chart .pt:hover circle:last-of-type { r: 6; }
 .legend span { margin-right: 14px; color: var(--fg); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
 details table { border-collapse: collapse; width: 100%; } details td, details th { text-align: left; padding: 2px 8px 2px 0; }
+
+/* contests (app.js) */
+fieldset.question { border: 1px solid var(--line); border-radius: 10px; margin: 16px 0 0; padding: 8px 14px 14px; }
+fieldset.question legend { color: var(--muted); font-size: 15px; padding: 0 6px; }
+@media (max-width: 480px) { nav { gap: 14px; padding: 18px 10px; } }
