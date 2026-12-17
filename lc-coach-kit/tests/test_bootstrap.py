@@ -50,4 +50,4 @@ def test_fresh_setup_boots_the_app(tmp_path):
     c = TestClient(create_app(coach=Coach(p)))
     t = c.get("/api/today").json()
     assert t["band"] == [1600, 1750] and t["focus"]
-    assert len(c.post("/api/batch").json()["items"]) == 6
+    assert len(c.post("/api/batch").json()["items"]) == 3   # Knight push batch

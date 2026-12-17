@@ -72,6 +72,11 @@ class DataPaths:
         return self.data_dir / "current_batch.json"
 
     @property
+    def contests(self) -> Path:
+        """Logged LeetCode contests (app/contests.py, Knight push); git-ignored."""
+        return self.data_dir / "contests.json"
+
+    @property
     def company_freq(self) -> Path:
         """Big-tech company-frequency dataset (app/heat.py), downloaded by bootstrap; git-ignored."""
         return self.data_dir / "company_freq.json"
@@ -239,7 +244,10 @@ class BatchConfig:
     edge_bias: probability a non-probe slot draws from the edge window (else the full window).
     probe_width / probes: `probes` TAIL slots drawn from the very top [high - probe_width, high]
         of the band to probe cross-pattern readiness ("include 1–2 at the top of the band").
-    max_resolves: due re-solves surfaced per batch (SPEC routine: 1–2/day), most overdue first.
+    max_resolves: due re-solves surfaced per batch (SPEC routine: 1–2/day), in the order given.
+    contest_slots: new problems drawn from the top of the band, [high - contest_width, high], real
+        contest ratings only. contest_allow_tags: topics the interview filter drops but contests ask,
+        let in for these slots only. The focus/tail split applies to the remaining slots.
     """
 
     size: int = 6
@@ -250,9 +258,41 @@ class BatchConfig:
     probes: int = 1
     max_resolves: int = 2
     serve_premium: bool = True   # user has LeetCode Premium (2026-12-08); False skips premium-only problems
+    contest_slots: int = 0
+    contest_width: int = 100
+    contest_allow_tags: tuple[str, ...] = ("number-theory", "combinatorics")
 
 
 BATCH = BatchConfig()
+
+# Knight push (user decision 2026-12-17): ~2 h a day = 3 new problems (30 min each) + 2 re-solves
+# (15 min each). 1 focus + 1 tail + 1 contest problem: less focus than BATCH's 4 + 2 on purpose, for
+# cold recognition and for the breadth the band raise needs. No separate probe: the contest slot
+# already sits at the top of the band. It was planned ABOVE the band (high to high + 100), but in
+# simulation that mix lost to BATCH for learners at 1500-1600 (docs/ARCHITECTURE.md, Knight push).
+PUSH_BATCH = BatchConfig(size=3, focus_share=0.5, probes=0, max_resolves=2, contest_slots=1)
+
+
+@dataclass(frozen=True)
+class KnightConfig:
+    """Push for LeetCode's Knight badge, next to the interview goal (user decision 2026-12-17).
+
+    enabled: batches use PUSH_BATCH and due re-solves are ordered by queue.push_order; False restores
+        BATCH, most overdue first. The contest log works either way.
+    target_rating: APPROXIMATE. Knight is the top 25% of contest ratings, so the cutoff moves.
+    start_rating: the user's contest rating on 2026-12-17, shown until a logged contest has one.
+    remind_days: Today asks for a contest when the last live one is at least this old.
+    checkpoint_contests: live contests after which the results are worth a review.
+    """
+
+    enabled: bool = True
+    target_rating: int = 1850
+    start_rating: int = 1500
+    remind_days: int = 7
+    checkpoint_contests: int = 6
+
+
+KNIGHT = KnightConfig()
 
 
 @dataclass(frozen=True)

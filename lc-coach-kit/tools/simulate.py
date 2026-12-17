@@ -1,10 +1,13 @@
 """Does the coach actually raise big-tech readiness faster than simpler ways to practise?
 
-Usage: .venv/bin/python -m tools.simulate [days=120] [seeds=5]   (from lc-coach-kit/, needs the real
-data files: zerotrac ratings, catalog, company frequencies; classifications are used where present)
+Usage: .venv/bin/python -m tools.simulate [days=120] [seeds=5] [per_day=6] [strategy ...]   (from
+lc-coach-kit/, needs the real data files: zerotrac ratings, catalog, company frequencies;
+classifications are used where present). No strategy named → all of them.
 
-A synthetic learner with a HIDDEN skill per subpattern solves 6 problems a day under 4 strategies:
-- coach          : the app's own logic (decisions.evaluate/apply + batch.generate_batch, pure functions)
+A synthetic learner with a HIDDEN skill per subpattern solves `per_day` problems a day:
+- coach          : the app's own logic (decisions.evaluate/apply + batch.generate_batch, pure functions),
+                   6-problem batches; a new batch is made once the current one is finished
+- coach_push     : the same with the Knight-push batch (config.PUSH_BATCH: 1 focus + 1 tail + 1 contest)
 - random_hot     : problems sampled by big-tech heat, any rating 1300–2100
 - random_hot_edge: sampled by heat, within [true average skill, +150] (an oracle knowing your level)
 - topic_list     : NeetCode-style fixed order: 25 problems per pattern, easiest first, then repeat
@@ -22,6 +25,8 @@ Learner model (assumptions, documented because they drive the result):
 
 Metric (TRUE readiness): Σ heat × E(θ_sub, R_true) / Σ heat over hot problems rated 1600–2000,
 the same population as the app's readiness number but with hidden truth instead of estimates.
+"skill" is the learner's mean TRUE skill over all subpatterns at the end (contest strength isn't
+modelled: no clock, no contest pressure).
 """
 
 from __future__ import annotations
@@ -38,7 +43,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import batch as B  # noqa: E402
 from app import catalog, classify, coverage, decisions, estimate, expected, heat as H  # noqa: E402
-from app.config import DataPaths  # noqa: E402
+from app.config import BATCH, PUSH_BATCH, DataPaths  # noqa: E402
 from app.patterns import RatingsIndex, core_patterns  # noqa: E402
 from app.skill import expected as elo  # noqa: E402
 from app.state import CoachState  # noqa: E402
@@ -47,6 +52,7 @@ from app.service import Coach  # noqa: E402
 
 START = date(2027, 1, 1)
 PER_DAY = 6
+STRATEGIES = ["coach", "coach_push", "random_hot", "random_hot_edge", "topic_list"]
 
 
 def load_world(rng: random.Random):
@@ -115,7 +121,8 @@ def entry(slug: str, out: str, rating, day: date, i: int, felt: str = "") -> dic
             "felt": felt}
 
 
-def run(strategy: str, days: int, seed: int) -> list[float]:
+def run(strategy: str, days: int, seed: int, per_day: int = PER_DAY) -> tuple[list[float], float, list[int]]:
+    """One learner: (true readiness per day, final mean true skill, final band)."""
     rng = random.Random(seed)
     index, heat, cat, tags, classes, truth = load_world(rng)
     learner = Learner(random.Random(seed + 1000))
@@ -133,11 +140,12 @@ def run(strategy: str, days: int, seed: int) -> list[float]:
                           for s, w, sub in hot]
     order = [p for p in core_patterns([1600, 1850]) if p in TAXONOMY]
     topic_queue: list[str] = []
+    pending: list[str] = []   # coach: served but not solved yet
     curve = [true_readiness(learner, hot, truth)]
     for d in range(days):
         day = START + timedelta(days=d)
         learner.forget(day)
-        if strategy == "coach":
+        if strategy in ("coach", "coach_push"):
             key, share = coverage.key_subpatterns(classes, heat)
             cov = coverage.compute(entries, pairs_fn, rating_fn, day, key, share)
             ev = decisions.evaluate(
@@ -149,15 +157,20 @@ def run(strategy: str, days: int, seed: int) -> list[float]:
             state = decisions.apply(state, ev, ms(day))
             fs = ev.skills.get(state.focus)
             passing = [p for p in core_patterns(state.band) if ev.skills[p].passing]
-            b = B.generate_batch(state, entries, index, [], rng, tags=tags, heat=heat, freq=freq, classes=classes,
-                                 focus_rating=fs.rating if fs else None,
-                                 unsettled={p for p, s in ev.skills.items() if not s.passing},
-                                 focus_subs=coverage.focus_targets(cov, state.focus),
-                                 maintenance=coverage.maintenance_patterns(cov, passing, day),
-                                 focus_fallback=Coach._fallback_patterns(state, ev),
-                                 weakness=coverage.weakness_target(entries, pairs_fn, rating_fn, day))
-            B.record_served(state, b)
-            picks = [i.slug for i in b.items]
+            while len(pending) < per_day:
+                b = B.generate_batch(state, entries, index, [], rng, tags=tags, heat=heat, freq=freq, classes=classes,
+                                     focus_rating=fs.rating if fs else None,
+                                     unsettled={p for p, s in ev.skills.items() if not s.passing},
+                                     focus_subs=coverage.focus_targets(cov, state.focus),
+                                     maintenance=coverage.maintenance_patterns(cov, passing, day),
+                                     focus_fallback=Coach._fallback_patterns(state, ev),
+                                     weakness=coverage.weakness_target(entries, pairs_fn, rating_fn, day),
+                                     cfg=PUSH_BATCH if strategy == "coach_push" else BATCH)
+                B.record_served(state, b)
+                if not b.items:
+                    break
+                pending += [i.slug for i in b.items]
+            picks, pending = pending[:per_day], pending[per_day:]
         else:
             avail = [s for s in index.by_slug if s not in done]
             if strategy == "random_hot":
@@ -173,14 +186,14 @@ def run(strategy: str, days: int, seed: int) -> list[float]:
                         topic_queue += ps[:25]
                 cands = []
                 picks = []
-                while topic_queue and len(picks) < PER_DAY:
+                while topic_queue and len(picks) < per_day:
                     s = topic_queue.pop(0)
                     if s not in done:
                         picks.append(s)
             if strategy != "topic_list":
                 picks = []
                 pool = list(cands)
-                while pool and len(picks) < PER_DAY:
+                while pool and len(picks) < per_day:
                     s = rng.choices(pool, weights=[heat.heat.get(x, 0) + 1e-6 for x in pool])[0]
                     pool.remove(s)
                     picks.append(s)
@@ -191,20 +204,28 @@ def run(strategy: str, days: int, seed: int) -> list[float]:
             entries.append(entry(s, out, None if x.get("estimated") else round(x["rating"]), day, len(entries), felt))
             done.add(s)
         curve.append(true_readiness(learner, hot, truth))
-    return curve
+    return curve, st.mean(learner.theta.values()), state.band
 
 
 def main(argv: list[str]) -> int:
     days = int(argv[1]) if len(argv) > 1 else 120
     seeds = int(argv[2]) if len(argv) > 2 else 5
-    strategies = ["coach", "random_hot", "random_hot_edge", "topic_list"]
-    print(f"TRUE readiness (% of hot big-tech questions 1600–2000 clean-solved), {days} days, {seeds} seeds")
-    print(f"{'strategy':16} {'start':>6} {'day 30':>7} {'day 60':>7} {'day 90':>7} {'end':>6}")
+    per_day = int(argv[3]) if len(argv) > 3 else PER_DAY
+    strategies = argv[4:] or STRATEGIES
+    unknown = set(strategies) - set(STRATEGIES)
+    if unknown:
+        print(f"unknown strategy {sorted(unknown)}; pick from {STRATEGIES}", file=sys.stderr)
+        return 2
+    print(f"TRUE readiness (% of hot big-tech questions 1600–2000 clean-solved), {days} days, {seeds} seeds, "
+          f"{per_day} problems a day")
+    print(f"{'strategy':16} {'start':>6} {'day 30':>7} {'day 60':>7} {'day 90':>7} {'end':>6} {'skill':>6}  end per seed · bands")
     for s in strategies:
-        curves = [run(s, days, seed) for seed in range(seeds)]
+        runs = [run(s, days, seed, per_day) for seed in range(seeds)]
+        curves = [c for c, _, _ in runs]
         avg = [st.mean(c[i] for c in curves) * 100 for i in range(days + 1)]
         pts = [avg[0]] + [avg[min(i, days)] for i in (30, 60, 90)] + [avg[-1]]
-        print(f"{s:16} " + " ".join(f"{v:6.1f}%" for v in pts))
+        print(f"{s:16} " + " ".join(f"{v:6.1f}%" for v in pts) + f" {st.mean(t for _, t, _ in runs):6.0f}  "
+              + " ".join(f"{c[-1] * 100:.1f}" for c in curves) + " · " + " ".join(str(b[0]) for _, _, b in runs), flush=True)
     return 0
 
 

@@ -21,7 +21,7 @@ from typing import Callable
 from . import batch as batch_mod
 from . import reports as reports_mod, speech
 from .mock_service import MockMixin
-from . import catalog, classify, coverage, dashboard_md, expected, lc_profile, decisions, estimate, heat, llm, queue, readiness, stats, store, tags
+from . import catalog, classify, contests, coverage, dashboard_md, expected, lc_profile, decisions, estimate, heat, llm, queue, readiness, stats, store, tags
 from . import config as config_mod
 from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, core_patterns, normalize_slug, patterns_for_entry
@@ -288,7 +288,8 @@ class Coach(MockMixin):
                           self._freq())
 
     def _queue(self, log: dict) -> list[queue.QueueItem]:
-        return queue.build_queue(log["entries"], self.index, self._coach().get("resolve_queue"))
+        seeds = (self._coach().get("resolve_queue") or []) + contests.seed_items(contests.load(self.paths.contests))
+        return queue.build_queue(log["entries"], self.index, seeds)
 
     def _evaluate(self, log: dict, state: CoachState, today: date | None = None) -> decisions.Evaluation:
         cov = self._coverage(log, today)
@@ -433,6 +434,7 @@ class Coach(MockMixin):
             "band_action": ev.band.action,
             "goal": {"band": [GOAL.target_low, GOAL.target_high],
                      "to_go": max(0, GOAL.target_high - state.band[1])},
+            "knight": contests.summary(contests.load(self.paths.contests), self.today(), config_mod.KNIGHT),
             "focus": state.focus,
             "focus_label": PATTERNS.get(state.focus, state.focus),
             "focus_message": ev.focus.message,
@@ -491,6 +493,48 @@ class Coach(MockMixin):
     def entries(self) -> list[dict]:
         return stats.newest_first(self._log()["entries"])
 
+    # ---------- contests (data/contests.json, Knight push) ----------
+    def contests_view(self) -> dict:
+        return contests.view(contests.load(self.paths.contests), self.today(), config_mod.KNIGHT)
+
+    def add_contest(self, fields: dict) -> dict:
+        """Log a contest. Its linked questions are marked served (never offered as new again) and its
+        first unsolved one joins the re-solve queue for the next day. Pattern ratings don't change."""
+        with self.lock:
+            logged = contests.load(self.paths.contests)
+            contest = contests.build(fields, logged, self.today(), self.now_ms(), new_id(), self.index)
+            log = self._log()
+            state = self._state(log)
+            contests.save(self.paths.contests, logged + [contest])
+            for slug in contests.slugs([contest]):
+                state.served.setdefault(slug, "contest")
+            save_state(self.paths.coach_log, state)
+            self._write_md(log, state)
+            return self.contests_view()
+
+    def rate_contest(self, contest_id: str, rating: int | None) -> dict:
+        """Set the rating after a logged contest: LeetCode may publish it after you logged the contest."""
+        with self.lock:
+            logged = contests.load(self.paths.contests)
+            contest = next((c for c in logged if c["id"] == contest_id), None)
+            if contest is None:
+                raise KeyError(contest_id)
+            contest["rating_after"] = contests.check_rating(rating, contest["kind"])
+            contests.save(self.paths.contests, logged)
+            return self.contests_view()
+
+    def delete_contest(self, contest_id: str) -> dict:
+        """Remove a contest and its queued question. Its questions stay marked served: you've seen them."""
+        with self.lock:
+            logged = contests.load(self.paths.contests)
+            kept = [c for c in logged if c["id"] != contest_id]
+            if len(kept) == len(logged):
+                raise KeyError(contest_id)
+            contests.save(self.paths.contests, kept)
+            log = self._log()
+            self._write_md(log, self._state(log))
+            return self.contests_view()
+
     # ---------- current batch (data/current_batch.json) ----------
     def _load_batch(self, state: CoachState) -> dict:
         """The stored batch, or {} if none. One-time migration: a batch saved by an older version
@@ -534,7 +578,10 @@ class Coach(MockMixin):
             if current and not current["complete"] and not force:
                 raise BatchInProgress(f"finish the current batch first ({current['done_count']}/"
                                       f"{len(current['items'])} logged)")
+            push = config_mod.KNIGHT.enabled
             due = queue.due_items(self._queue(log), self.today())
+            if push:
+                due = queue.push_order(due)
             rng = random.Random(seed if seed is not None else self.now_ms())
             ev = self._evaluate(log, state)
             skills = ev.skills
@@ -554,7 +601,8 @@ class Coach(MockMixin):
                                                log["entries"], self.attempt_pairs, self._rating_of, self.today()),
                                            maintenance=coverage.maintenance_patterns(
                                                cov, [p for p in core_patterns(state.band)
-                                                     if skills.get(p) and skills[p].passing], self.today()))
+                                                     if skills.get(p) and skills[p].passing], self.today()),
+                                           cfg=config_mod.PUSH_BATCH if push else config_mod.BATCH)
             batch_mod.record_served(state, out)
             batch = {"date": self.today().isoformat(), "created_ts": self.now_ms(),
                      "items": [i.public() for i in out.items],

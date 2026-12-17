@@ -22,7 +22,7 @@ from .skill import choose_focus, rate_patterns
 from .store import StoreError, load_json, save_json_atomic
 
 STATE_KEY = "app_state"
-SLOTS = ("focus", "tail", "resolve")
+SLOTS = ("focus", "tail", "contest", "resolve")
 LEGACY_KEYS = frozenset({"pattern_status", "focus_rating_offset", "roadmap"})
 
 
@@ -34,7 +34,7 @@ class CoachState:
     focus_since_ts: int                   # start of the current focus block
     band_history: list[dict] = field(default_factory=list)   # [{ts, band, why}]
     focus_history: list[dict] = field(default_factory=list)  # [{ts, focus, why}]
-    served: dict[str, str] = field(default_factory=dict)     # slug → focus|tail|resolve
+    served: dict[str, str] = field(default_factory=dict)     # slug → focus|tail|contest|resolve
     last_batch: dict = field(default_factory=dict)            # legacy: batches now live in current_batch.json
 
     def to_dict(self) -> dict:
