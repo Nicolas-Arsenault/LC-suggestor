@@ -1,9 +1,9 @@
 """Subpattern taxonomy: the variants of each pattern that big-tech interviews ask.
 
 Why (user decision 2026-12-08): a pattern rating alone lets "Heap" pass without ever doing two
-heaps or k-way merge. Each pattern is split into subpatterns, each problem is classified into
-(pattern, subpattern) by the Claude CLI (classify.py), and a pattern passes only once its KEY
-subpatterns are covered (skill.py; key = the hottest ones, see key_subpatterns).
+heaps or k-way merge. Each pattern is split into subpatterns and each problem is classified into
+(pattern, subpattern) by the Claude CLI (classify.py). Since 2026-12-19 the table seeds the coverage
+checklist (checklist.py), the contest tag picker and the explore suggestion.
 
 Subpattern ids are "<pattern>/<name>". The label doubles as a log topic: typing or picking
 "Two heaps" in the Log form records that subpattern (and its pattern) without a schema change.

@@ -248,6 +248,7 @@ async function showProgress() {
     catch (err) { view.append(errorBox(err)); }
   };
   render(
+    h("section", { id: "checklist" }, h("p", { class: "muted small" }, "Loading checklist…")),
     h("section", {},
       h("h1", {}, live ? "Weakness buckets (since baseline)" : "Weakness buckets (history)"),
       bucketBar(live ? p.buckets_live : p.buckets_history)),
@@ -275,6 +276,53 @@ async function showProgress() {
     h("details", { class: "data" }, h("summary", {}, "Data: your level · import history · topic tags"),
       levelSection(p.level), importSection(p.imported), tagSection()),
   );
+  fillChecklist(document.getElementById("checklist"));
+}
+
+// Coverage checklist (checklist.py): never / once / practised per subpattern, editable. Fills the
+// #checklist section after Progress renders, and re-renders only itself after an edit.
+const CHECK_MARK = { never: "○", once: "◐", practised: "●" };
+async function fillChecklist(section) {
+  let v;
+  try { v = await api("/api/checklist"); } catch (err) { return section.replaceChildren(errorBox(err)); }
+  const edit = async (op) => {
+    try { await api("/api/checklist", { method: "POST", body: op }); fillChecklist(section); }
+    catch (err) { section.append(errorBox(err)); }
+  };
+  const rename = (it) => {
+    const label = prompt("New name", it.label);
+    if (label && label.trim() && label !== it.label) edit({ op: "rename", id: it.id, label });
+  };
+  const itemLine = (it) => h("li", { class: it.hidden ? "hidden-item" : "" },
+    h("span", { class: `state ${it.state}` }, `${CHECK_MARK[it.state]} ${it.label}`),
+    h("span", { class: "muted small" },
+      it.solved ? ` ${it.solved} solved` : "",
+      it.missed_in_contest.length ? h("span", { class: "bad" }, ` · missed in ${it.missed_in_contest.join(", ")}`) : null,
+      " ",
+      h("button", { class: "link", onclick: () => rename(it) }, "rename"), " ",
+      h("button", { class: "link", onclick: () => edit({ op: "hide", id: it.id, hidden: !it.hidden }) }, it.hidden ? "unhide" : "hide")));
+  const groups = v.groups.map((g) => {
+    const shown = g.items.filter((i) => !i.hidden);
+    const missed = shown.some((i) => i.missed_in_contest.length);
+    return h("details", {},
+      h("summary", {}, `${g.label} · ${g.counts.practised}/${shown.length} practised`, missed ? h("span", { class: "bad" }, " · contest miss") : null),
+      h("ul", { class: "plain checklist" }, [...shown, ...g.items.filter((i) => i.hidden)].map(itemLine)));
+  });
+  const patternSelect = h("select", {}, [h("option", { value: "custom" }, "Your own"),
+    ...v.groups.filter((g) => g.pattern !== "custom").map((g) => h("option", { value: g.pattern }, g.label))]);
+  const labelInput = h("input", { type: "text", placeholder: "New item", maxlength: 60 });
+  const s = v.summary;
+  section.replaceChildren(
+    h("h1", {}, "Coverage checklist",
+      why(`● practised = ${v.practised_at}+ different problems solved · ◐ once = 1–${v.practised_at - 1} · ○ never. ` +
+        "Counts solved log entries (by their subpattern, or a topic typed as an item's name) and questions solved in contests, by their tags. " +
+        "\"Missed in\" = a tagged contest question you haven't upsolved yet. Hidden items don't count.")),
+    h("p", { class: "line" }, `${s.practised} practised · ${s.once} once · ${s.never} never`,
+      s.hidden ? h("span", { class: "muted small" }, ` · ${s.hidden} hidden`) : null),
+    groups,
+    h("div", { class: "row" }, patternSelect, labelInput,
+      h("button", { class: "link", onclick: () => labelInput.value.trim() &&
+        edit({ op: "add", label: labelInput.value, pattern: patternSelect.value }) }, "Add")));
 }
 
 // Your level (settings.py): what explore suggestions aim at. The app never estimates it.

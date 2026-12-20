@@ -12,6 +12,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/state.py` | App state that can't be derived from the log (served problems, archived re-solves), stored in `lc-coach-log.json` → `app_state`. |
 | `app/settings.py` | Your settings (`data/settings.json`): the level suggestions aim at, and the effective level. |
 | `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted; value triage and archive. |
+| `app/checklist.py` | Coverage checklist (`data/checklist.json`): seeded from the taxonomy, editable, never / once / practised per subpattern. |
 | `app/problems.py` | Problem filters: contest-only tags out, tag → pattern map, a problem's patterns. |
 | `app/contests.py` | Contest log v2 (`data/contests.json`): validation, v1→v2 migration, re-solve seeds for every unsolved question, upsolve status, subpattern tags, monthly summary, Knight summary. |
 | `app/service.py` | `Coach`: the only read-modify-write path (lock → load → validate → save → re-decide → save state). |
@@ -50,9 +51,31 @@ catalog, the history import, the free-text log parser and the Markdown mirror.
 - **Data:** nothing is deleted. The files above stay on disk, unread; delete them by hand if you like. Old
   `app_state` keys (band, focus, histories, `last_batch`) are ignored on load and kept on save.
 - **What replaces the batch:** you pick your own problems. Today shows the contest rating, the upsolve list and
-  the 3 most valuable due re-solves. A checklist and an occasional explore suggestion come in the next PRs.
+  the 3 most valuable due re-solves. The coverage checklist is on Progress; an occasional explore suggestion comes next.
 - **The problem filters** (`DROP_TAGS`, `KEEP_OVERRIDE`, `TAG_TO_PATTERN`, `patterns_of`, `is_interview_class`)
   moved from `batch.py` to `problems.py`, for the explore suggestion.
+
+## Coverage checklist (`checklist.py`, `data/checklist.json`; user decision 2026-12-19)
+**Why:** the "upgrade prompt" asked for a subpattern checklist so no topic is missed: never / once / practised.
+- **File:** `{version: 1, items: [{id, pattern, label, hidden}]}`, git-ignored, written atomically.
+  - Missing → the 100 taxonomy subpatterns (`checklist.seed`); nothing is written until your first edit.
+  - Subpatterns added to the taxonomy later are appended on load (`checklist.sync`); a clash with one of your
+    labels gets " (taxonomy)". Items are never dropped.
+- **Edits** (`POST /api/checklist`, one at a time): **add** your own item (id `custom/<slug of label>`, under a
+  pattern or "Your own"), **rename** any item, **hide / unhide** any item. Labels are unique, case-insensitive,
+  at most 60 characters. There's no delete: hiding keeps the history readable.
+- **Counting** (`Coach.checklist_inputs`, then the pure `checklist.status`):
+  - **solved** = distinct problems: solved log entries (any solve, clean or not; misses don't count) by their
+    subpatterns (`attempt_pairs`: your picked topic, else the classification), plus any topic typed exactly as an
+    item's label (this is how renamed and custom items count), plus questions solved *in* a contest, by their tags.
+  - **state:** 0 → never, 1–3 → once, 4+ → practised (`ChecklistConfig.practised_at` = 4, the prompt's "4+").
+  - **missed_in_contest:** contest names where a question tagged with the item is unsolved and not upsolved
+    (`contests.upsolve_status`). It clears as soon as the re-solve is logged or ticked.
+  - Hidden items are listed (dimmed) but left out of every count.
+- **Real data (2026-12-19):** 2 practised, 29 once, 69 never: most subpatterns are untouched, which is what the
+  coming explore suggestion targets.
+- **Limitation:** solves of unclassified problems with only plain topics ("Heap") count for no item until the
+  classifier reaches them.
 
 ## Your level (`settings.py`, `data/settings.json`)
 The level is what suggestions aim at. The app never estimates it (user: "you don't manage that").
@@ -215,6 +238,7 @@ then replays each problem's attempts oldest first:
 | GET / POST | `/api/contests` | Knight summary (incl. `history`), `monthly`, `upsolve` (open questions with deadlines) and the history, each question with derived `upsolved`, `upsolved_date`, `upsolved_by_hand` / log a contest |
 | PATCH | `/api/contests/{id}/questions/{n}` | `{upsolved?, upsolved_date?, subpatterns?}` for Q`n`. 404 for an unknown id or n. |
 | POST | `/api/contests/suggest-tags` | `{url}` → `{slug, subpatterns, source: cache\|claude}`; 503 without the CLI. Nothing saved. |
+| GET / POST | `/api/checklist` | the checklist view (`summary`, `practised_at`, `groups` → `items` with `solved`, `state`, `missed_in_contest`) / one edit: `{op: add, label, pattern}`, `{op: rename, id, label}`, `{op: hide, id, hidden}`. 422 on bad input, 404 for an unknown id; nothing written on error. |
 | GET | `/api/subpatterns` | the taxonomy with ids, for the tag picker |
 | PUT | `/api/contests/{id}/rating` | `{rating_after, rating_before?}`: set ratings once LeetCode publishes them (rating_before changes only when sent). 404 for an unknown id. |
 | DELETE | `/api/contests/{id}` | remove a contest and its queued questions. 404 for an unknown id. |
@@ -245,6 +269,8 @@ status. Each screen has one primary action.
 - **Progress:**
   - **Activity** heatmap: the last 16 weeks (Monday-first columns), 5-step accent ramp by entries a day; built
     client-side from `/api/entries`. It makes gaps in practice visible.
+  - the **Coverage checklist** first: `● practised · ◐ once · ○ never` totals, one collapsed group per pattern
+    (`practised/total`, a red "contest miss" when one applies), per item *rename* / *hide*, and an *Add* row
   - weakness buckets (live, or history when there are no live entries yet), trailing cold clean-rate
   - the first 15 of the queue, then the **archived** re-solves with a **Restore** button each
   - recent 10, and a link to **Entries** (edit/delete)
