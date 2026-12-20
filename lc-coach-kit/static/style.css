@@ -76,12 +76,6 @@ pre.out { white-space: pre-wrap; font: inherit; }
 ol.batch .meta > * { white-space: nowrap; }
 ol.batch .meta input[type=checkbox] { width: auto; margin-left: auto; }
 
-/* mock interviews (mock.js) */
-textarea.code, pre.code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; tab-size: 4; }
-textarea.code { min-height: 360px; }
-pre.statement { max-height: 45vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-.timer { font-size: 15px; font-weight: 400; color: var(--grey); margin-left: 8px; }
-
 /* charts.js */
 svg.chart { width: 100%; height: auto; display: block; }
 svg.chart .grid { stroke: var(--line); stroke-width: 1; }

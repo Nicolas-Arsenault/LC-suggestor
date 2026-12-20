@@ -40,9 +40,9 @@ def by_key(crits):
 
 def test_nothing_met_without_data():
     out = by_key(ev(st(band=[1600, 1750]), [], lambda e: None, TODAY))
-    assert list(out) == ["band", "coverage", "mixed", "leaks", "mocks"]
+    assert list(out) == ["band", "coverage", "mixed", "leaks"]
     assert not any(c.met for c in out.values())
-    assert "collecting" in out["mixed"].value and out["mocks"].value == "0/5"
+    assert "collecting" in out["mixed"].value
 
 
 def test_band_criterion_edges():
@@ -81,25 +81,12 @@ def test_leak_share():
     assert not by_key(ev(st(), leaky, lambda e: None, TODAY))["leaks"].met
 
 
-def test_mocks_count_only_clean_mock_entries():
-    entries = [mk(i, topics=["Mock", "Greedy"]) for i in range(5)] + [mk(9, topics=["Mock"], **MISS)]
-    c = by_key(ev(st(), entries, lambda e: None, TODAY))["mocks"]
-    assert c.met and c.value == "5/5"
-
-
-def test_mock_topic_is_not_a_pattern():
-    assert patterns_for_entry(make_entry(topics=["Mock", "Greedy"])) == ["greedy_exchange"]
-    assert patterns_for_entry(make_entry(topics=["mock"])) == ["other"]
-
-
-# ---------- API + markdown mirror ----------
-
 def test_today_and_progress_show_readiness(paths):
     c = TestClient(create_app(coach=Coach(paths, clock=lambda: NOW)))
     t = c.get("/api/today").json()
-    assert (t["readiness_met"], t["readiness_total"]) == (0, 5)
+    assert (t["readiness_met"], t["readiness_total"]) == (0, 4)
     p = c.get("/api/progress").json()
-    assert [x["key"] for x in p["readiness"]] == ["band", "coverage", "mixed", "leaks", "mocks"]
+    assert [x["key"] for x in p["readiness"]] == ["band", "coverage", "mixed", "leaks"]
 
 
 def test_md_regenerated_after_log_and_original_backed_up(paths):
@@ -110,7 +97,7 @@ def test_md_regenerated_after_log_and_original_backed_up(paths):
     c.post("/api/entries", json={"name": "Problem 150", "solved": False, "reason": "pattern"})
     text = md.read_text()
     assert text.startswith("# LC Coaching Tracker")
-    for part in ["Band:** 1600–1750", "Big-tech readiness (0/5)", "## Pattern ratings (bar: 1750)",
+    for part in ["Band:** 1600–1750", "Big-tech readiness (0/4)", "## Pattern ratings (bar: 1750)",
                  "Re-solve queue", "Problem 150 · miss · pattern"]:
         assert part in text, part
 

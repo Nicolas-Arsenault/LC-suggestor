@@ -1,7 +1,10 @@
-"""Real interview reports: which problems big tech asked, and the follow-ups (LeetCode Discuss).
+"""Real interview reports: which problems big tech asked (LeetCode Discuss).
 
-Why (user, 2026-12-08): mocks should use problems asked in past interviews AND the follow-ups that
-were asked. The company-frequency data (heat.py) says which problems were asked, but not the follow-ups.
+Why: batches draw part of their new problems from questions people report being asked
+(BatchConfig.source_mix "report", batch.source_of). The company-frequency data (heat.py) says which
+problems a company asks; these reports add what was actually asked recently, by round (oa, phone,
+onsite). History: the reports first fed mock interviews (2026-12-08); mocks were removed
+2026-12-19 (scope is LeetCode only), the report source stayed.
 
 Source: LeetCode Discuss (no official API docs; what leetcode.com/discuss uses, checked
 2026-12-08 without a login):
@@ -18,7 +21,7 @@ listing at its first page with stored posts and no new big-tech ones.
 
 Extraction: the Claude CLI reads posts in chunks and returns, per post, the coding problems with the
 LeetCode slug only when confident (checked against the catalog; unknown slugs are dropped) and
-the follow-ups asked. Posts with no coding problem → [].
+the follow-ups asked (kept in the file, not used by the app any more). Posts with no coding problem → [].
 
 File data/interview_reports.json (git-ignored):
     {"posts": {topicId: {title, company, date, content, extracted: null | [{slug, problem,
@@ -50,22 +53,16 @@ MAX_POSTS = 3000            # the API's cap per listing
 CONTENT_CHARS = 4000
 CHUNK = 8                   # posts per CLI call
 MAX_ERRORS = 3
-BOOST_DAYS = 180            # reports this recent boost a mock pick; older ones still give follow-ups
+RECENT_DAYS = 180           # "recent_posts" in quality(): posts at most this old
 ALIASES = {"Meta": ("meta", "facebook")}
 # Discuss tag slug per company (probed 2026-12-08); a slug that doesn't exist only costs requests,
 # since posts are filtered client-side anyway.
 COMPANY_TAGS = {"Meta": "facebook", "Adobe": "adobe-2"}
 
 ExtractFn = Callable[[list[dict]], dict[str, list[dict]]]
-# Per-post results, one per extraction pass; None = not read yet by that pass.
-RESULT_KEYS = ("extracted", "lld")
-# OOD / LLD rounds (user, 2026-12-08): posts mentioning one get a second pass (llm.extract_lld_reports).
-LLD_RE = re.compile(r"\b(lld|low[- ]level design|ood|object[- ]oriented design|machine coding|"
-                    r"class design|design (?:a|an|the) [a-z]+ (?:system|service|machine|lot|game|library|framework))\b", re.I)
-
-
-def mentions_lld(post: dict) -> bool:
-    return bool(LLD_RE.search(post.get("title", "") + " " + post.get("content", "")))
+# Per-post extraction result; None = not read yet. (Old files may also hold an "lld" key from the
+# removed OOD pass: it is left as is, never read.)
+RESULT_KEYS = ("extracted",)
 
 
 def headers() -> dict:
@@ -101,13 +98,8 @@ def quality(doc: dict, today: date) -> dict:
         c["coding"] += bool(p.get("extracted"))
         c["mapped"] += sum(1 for i in p.get("extracted") or [] if i.get("slug"))
     dates = sorted(p["date"] for p in posts.values())
-    recent = sum(1 for p in posts.values() if (today - date.fromisoformat(p["date"])).days <= BOOST_DAYS)
-    lld_posts = [p for p in posts.values() if mentions_lld(p)]
-    lld_items = [i for p in lld_posts for i in p.get("lld") or []]
-    return {"lld": {"posts": len(lld_posts), "read": sum(1 for p in lld_posts if p.get("lld") is not None),
-                    "questions": len(lld_items), "in_bank": sum(1 for i in lld_items if i.get("bank_id")),
-                    "with_followups": sum(1 for i in lld_items if i.get("follow_ups"))},
-            "posts": len(posts), "extracted": len(done), "with_coding": len(coding),
+    recent = sum(1 for p in posts.values() if (today - date.fromisoformat(p["date"])).days <= RECENT_DAYS)
+    return {"posts": len(posts), "extracted": len(done), "with_coding": len(coding),
             "questions": len(items), "mapped": len(mapped),
             "with_followups": sum(1 for i in items if i.get("follow_ups")),
             "problems": len({i["slug"] for i in mapped}), "recent_posts": recent,
@@ -117,21 +109,6 @@ def quality(doc: dict, today: date) -> dict:
 
 def load(path: Path) -> dict:
     return load_json(path) if path.exists() else {"fetched": None, "posts": {}}
-
-
-def recent_count(reps: list[dict], today: date, company: str = "") -> int:
-    """Reports within BOOST_DAYS (and of `company` when given): what boosts a mock pick."""
-    return sum(1 for r in reps if (not company or r["company"] == company)
-               and (today - date.fromisoformat(r["date"])).days <= BOOST_DAYS)
-
-
-def lld_questions(doc: dict) -> list[dict]:
-    """Every OOD question reported: [{title, bank_id, company, date, requirements, follow_ups, topic}]."""
-    out = []
-    for tid, p in doc.get("posts", {}).items():
-        for it in p.get("lld") or []:
-            out.append({**it, "company": p["company"], "date": p["date"], "topic": tid})
-    return sorted(out, key=lambda r: r["date"], reverse=True)
 
 
 def by_slug(doc: dict) -> dict[str, list[dict]]:
@@ -178,15 +155,14 @@ class ReportMiner:
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _thread: threading.Thread | None = None
 
-    def start(self, extract: ExtractFn | None, valid_slugs: set[str], background: bool = True,
-              extract_lld: ExtractFn | None = None, bank_ids: set[str] | None = None) -> bool:
-        """List new posts, fetch their content, then extract with `extract` and (for posts that
-        mention an OOD/LLD round) `extract_lld`. None = skip that pass (e.g. no CLI)."""
+    def start(self, extract: ExtractFn | None, valid_slugs: set[str], background: bool = True) -> bool:
+        """List new posts, fetch their content, then extract with `extract` (None = fetch only, e.g.
+        no CLI). Returns False when a job is already running."""
         with self._lock:
             if self.status.running:
                 return False
             self.status = MineStatus(running=True)
-        args = (extract, valid_slugs, extract_lld, bank_ids or set())
+        args = (extract, valid_slugs)
         if background:
             self._thread = threading.Thread(target=self._run, args=args, daemon=True)
             self._thread.start()
@@ -253,8 +229,7 @@ class ReportMiner:
                 return
             skip += PAGE
 
-    def _run(self, extract: ExtractFn | None, valid: set[str], extract_lld: ExtractFn | None = None,
-             bank_ids: set[str] = frozenset()) -> None:
+    def _run(self, extract: ExtractFn | None, valid: set[str]) -> None:
         try:
             doc = load(self.path)
             self.status.phase = "listing"
@@ -274,8 +249,6 @@ class ReportMiner:
             self._save(doc)
             if extract is not None:
                 self._extract(doc, extract, valid)
-            if extract_lld is not None and not self.status.stopped_reason:
-                self._extract_lld(doc, extract_lld, bank_ids)
         except TagFetchError as exc:
             self.status.stopped_reason = f"stopped: {exc}"
         except Exception as exc:   # network / bad JSON: record it; stored posts are kept for the next run
@@ -315,39 +288,6 @@ class ReportMiner:
             self._save(doc)
             self.status.extracted += len(chunk)
 
-    def _extract_lld(self, doc: dict, extract: ExtractFn, bank_ids: set[str]) -> None:
-        """Second pass: OOD/LLD questions, requirements asked and follow-ups, for posts that mention
-        such a round. Same checkpointing as _extract (saved per chunk; `lld: null` = unread)."""
-        self.status.phase = "extracting OOD"
-        todo = sorted((t for t, p in doc["posts"].items() if p.get("lld") is None and mentions_lld(p)),
-                      key=lambda t: doc["posts"][t]["date"], reverse=True)
-        self.status.to_extract, self.status.extracted = len(todo), 0
-        streak = 0
-        for i in range(0, len(todo), CHUNK):
-            chunk = [{"topic": t, "company": doc["posts"][t]["company"], "title": doc["posts"][t]["title"],
-                      "content": doc["posts"][t]["content"]} for t in todo[i:i + CHUNK]
-                     if doc["posts"][t].get("lld") is None]
-            if not chunk:
-                continue
-            try:
-                got = extract(chunk)
-                streak = 0
-            except Exception as exc:
-                self.status.errors += 1
-                streak += 1
-                if streak >= MAX_ERRORS:
-                    self.status.stopped_reason = f"stopped after {streak} failed CLI calls: {exc}"
-                    return
-                continue
-            for c in chunk:
-                doc["posts"][c["topic"]]["lld"] = [
-                    {"title": str(it.get("title", ""))[:120],
-                     "bank_id": it.get("bank_id") if it.get("bank_id") in bank_ids else "",
-                     "requirements": [str(r)[:200] for r in it.get("requirements") or []][:8],
-                     "follow_ups": [str(f)[:300] for f in it.get("follow_ups") or []][:5],
-                     "round": str(it.get("round", ""))[:40]} for it in got.get(c["topic"], [])][:3]
-            self._save(doc)
-            self.status.extracted += len(chunk)
 
     def join(self, timeout: float | None = None) -> None:
         if self._thread:

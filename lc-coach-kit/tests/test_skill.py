@@ -67,9 +67,8 @@ def test_passing_needs_bar_and_five_attempts():
 
 
 def test_entry_counts_for_each_of_its_patterns():
-    sk = k.rate_patterns([e(0, topics=("Greedy", "Heap", "Mock"))], BASE, BAND, TODAY)
+    sk = k.rate_patterns([e(0, topics=("Greedy", "Heap"))], BASE, BAND, TODAY)
     assert sk["greedy_exchange"].attempts == sk["heap"].attempts == 1
-    assert "mock" not in sk
 
 
 # ---------- focus choice ----------
