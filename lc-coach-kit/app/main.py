@@ -6,7 +6,6 @@ Topic tags are fetched automatically in the background (rate-limited); LC_AUTO_T
 Estimated ratings are refined by the Claude CLI in the background; LC_AUTO_ESTIMATES=0 turns that off.
 Problems are classified into subpatterns by the Claude CLI in the background; LC_AUTO_CLASSIFY=0 turns that off.
 Interview reports (LeetCode Discuss) are refreshed weekly in the background; LC_AUTO_REPORTS=0 turns that off.
-Mock interviews: /api/mock/* (audio uploads go to this local server only; see mock_service.py).
 Errors: StoreError → 422 {"detail": message}; unknown entry id → 404; LLMError (CLI missing,
 timeout, bad output) → 503 so the UI can fall back to the form.
 """
@@ -17,7 +16,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -153,67 +152,10 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
             raise HTTPException(409, "an import is already running")
         return out
 
-    # ---------- mock interviews ----------
     @app.get("/api/progress/history")
     def progress_history() -> dict:
-        """Progress graphs: readiness % over time (weekly replay) and mock rubric scores."""
-        return {"readiness": guard(coach.readiness_history), "mocks": guard(coach.mock_history)}
-
-    @app.get("/api/mock/status")
-    def mock_status() -> dict:
-        return guard(coach.mock_status)
-
-    @app.get("/api/mock/history")
-    def mock_history() -> list[dict]:
-        return guard(coach.mock_history)
-
-    @app.post("/api/mock/start")
-    def mock_start(body: dict[str, Any] = Body(default={})) -> dict:
-        return guard(coach.mock_start, str(body.get("company") or ""), None, str(body.get("type") or "coding"))
-
-    @app.post("/api/mock/skip-week")
-    def mock_skip_week(body: dict[str, Any] = Body(default={})) -> dict:
-        return guard(coach.mock_skip_week, str(body.get("type") or "coding"))
-
-    @app.post("/api/mock/human")
-    def mock_human(body: dict[str, Any] = Body(...)) -> dict:
-        """Log a mock done with a person: {date, company, title, url, rating, scores{axis: 1-4}, verdict, notes}."""
-        return guard(coach.mock_log_human, body)
-
-    @app.get("/api/mock/{mid}")
-    def mock_get(mid: str) -> dict:
-        return guard(coach.mock_get, mid)
-
-    @app.post("/api/mock/{mid}/clip")
-    async def mock_clip(mid: str, request: Request, purpose: str, index: int = 0, ext: str = "webm") -> dict:
-        """Raw audio body (a push-to-talk clip) → transcript (+ the interviewer's reply)."""
-        audio = await request.body()
-        return guard(coach.mock_clip, mid, audio, ext, purpose, index)
-
-    @app.post("/api/mock/{mid}/chunk")
-    async def mock_chunk(mid: str, request: Request, first: int = 0, ext: str = "webm") -> dict:
-        """Raw audio chunk; first=1 starts a new recording part (new recorder after a reload)."""
-        return guard(coach.mock_chunk, mid, await request.body(), bool(first), ext)
-
-    @app.post("/api/mock/{mid}/begin")
-    def mock_begin(mid: str) -> dict:
-        return guard(coach.mock_begin_solve, mid)
-
-    @app.post("/api/mock/{mid}/snapshot")
-    def mock_snapshot(mid: str, body: dict[str, Any] = Body(...)) -> dict:
-        return guard(coach.mock_snapshot, mid, str(body.get("code", "")))
-
-    @app.post("/api/mock/{mid}/submit")
-    def mock_submit(mid: str, body: dict[str, Any] = Body(...)) -> dict:
-        return guard(coach.mock_submit, mid, str(body.get("code", "")))
-
-    @app.post("/api/mock/{mid}/finish")
-    def mock_finish(mid: str) -> dict:
-        return guard(coach.mock_finish, mid)
-
-    @app.post("/api/mock/{mid}/abandon")
-    def mock_abandon(mid: str) -> dict:
-        return guard(coach.mock_abandon, mid)
+        """Progress graph: readiness % over time (weekly replay)."""
+        return {"readiness": guard(coach.readiness_history)}
 
     @app.post("/api/reports/mine")
     def reports_mine() -> dict:

@@ -163,9 +163,8 @@ function entryForm(initial, onSave, { saveLabel = "Save", requireMinutes = false
       wrong: num(f.wrong) ?? 0, solved: f.solved.checked, hint: f.hint.checked,
       reason: f.reason.value, note: f.note.value,
       felt: (f.felt.querySelector("input:checked") || { value: "" }).value,
-      topics: f.topics.value.split(",").map((s) => s.trim()).filter((t) => t && t.toLowerCase() !== "mock"),
+      topics: f.topics.value.split(",").map((s) => s.trim()).filter(Boolean),
     };
-    if (f.mock.checked) fields.topics.push("Mock");  // readiness criterion 5
     if (f.sub.value && !fields.topics.includes(f.sub.value)) fields.topics.push(f.sub.value);  // overrides the classification
     const btn = form.querySelector("button[type=submit]");
     btn.disabled = true;
@@ -182,9 +181,7 @@ function entryForm(initial, onSave, { saveLabel = "Save", requireMinutes = false
       h("div", {}, h("label", {}, "Wrong subs"), input("wrong", { type: "number", min: 0 }))),
     h("div", { class: "row" },
       h("label", { class: "check" }, (f.solved = h("input", { type: "checkbox", checked: v.solved })), "Solved"),
-      h("label", { class: "check" }, (f.hint = h("input", { type: "checkbox", checked: v.hint })), "Used a hint"),
-      h("label", { class: "check" }, (f.mock = h("input", { type: "checkbox",
-        checked: (v.topics || []).some((t) => t.toLowerCase() === "mock") })), "Timed mock")),
+      h("label", { class: "check" }, (f.hint = h("input", { type: "checkbox", checked: v.hint })), "Used a hint")),
     h("label", {}, "How did it feel?"),
     (f.felt = h("div", { class: "row" }, FELT.map(([val, txt]) =>
       h("label", { class: "check" }, h("input", { type: "radio", name: "felt", value: val, checked: v.felt === val }), txt)))),
@@ -194,7 +191,7 @@ function entryForm(initial, onSave, { saveLabel = "Save", requireMinutes = false
     (f.subInfo = h("p", { class: "muted small" }, "…")),
     (f.sub = h("select", {}, h("option", { value: "" }, "Use the classification"))),
     h("label", {}, "Topics (comma-separated)"),
-    (f.topics = h("input", { value: (v.topics || []).filter((t) => t.toLowerCase() !== "mock").join(", ") })),
+    (f.topics = h("input", { value: (v.topics || []).join(", ") })),
     h("label", {}, "Note"), (f.note = h("textarea", {}, v.note || "")),
     input("url", { type: "hidden" }),
     h("button", { class: "primary", type: "submit" }, saveLabel),
@@ -245,7 +242,7 @@ async function showLog() {
   const save = async (fields) => {
     const r = await api("/api/entries", { method: "POST", body: fields });
     render(h("h1", {}, "Log a solve"), savedMessage(r),
-      prefill.name && !(prefill.topics || []).some((t) => t.toLowerCase() === "mock")
+      prefill.name
         ? h("a", { class: "link secondary", href: "#batch" }, "Back to batch") : null,
       h("a", { class: "link secondary", href: "#today" }, "Back to Today"),
       h("button", { class: "link secondary", onclick: showLog }, "Log another"));
@@ -254,12 +251,6 @@ async function showLog() {
     render(title, banner || null, entryForm(values, save, { requireMinutes: true }),
     );
 
-  // A finished mock prefills every field from its report: straight to the form (a free-text
-  // parse would overwrite its topics, incl. "Mock", which readiness criterion 5 counts).
-  if (prefill.direct) {
-    delete prefill.direct;
-    return showForm(prefill, h("p", { class: "small muted" }, "Filled from your mock report"));
-  }
   const { available } = await api("/api/llm").catch(() => ({ available: false }));
   if (!available) return showForm(prefill, h("p", { class: "small muted" }, "Manual form",
     why("The Claude Code CLI wasn't found, so the free-text box is off.")));
@@ -540,11 +531,11 @@ const ROUTES = { today: showToday, batch: showBatch, log: showLog, progress: sho
                  contest: showContest };
 window.LC_ROUTES = ROUTES;  // later milestones register extra screens here
 async function route() {
-  const name = (location.hash || "#today").slice(1).split("-")[0];   // "#mock-<id>" → the mock route
+  const name = (location.hash || "#today").slice(1).split("-")[0];
   const fn = ROUTES[name] || showToday;
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === name));
   try { await fn(); } catch (err) { render(errorBox(err)); }
 }
 window.addEventListener("hashchange", route);
-// First render after every script (mock.js, charts.js) has registered/wrapped its routes.
+// First render after every script (charts.js) has registered/wrapped its routes.
 document.addEventListener("DOMContentLoaded", route);

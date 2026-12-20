@@ -103,7 +103,7 @@ def test_network_errors_are_recorded(tmp_path):
     assert "connection reset" in m.status.stopped_reason and not m.status.running
 
 
-def test_quality_and_recent_boost():
+def test_quality_counts():
     doc = {"posts": {
         "1": {"company": "Google", "date": "2026-12-01", "extracted": [
             {"slug": "lru-cache", "follow_ups": ["thread safe?"]}, {"slug": "", "follow_ups": []}]},
@@ -114,8 +114,7 @@ def test_quality_and_recent_boost():
     assert (q["posts"], q["extracted"], q["with_coding"], q["questions"], q["mapped"], q["problems"],
             q["with_followups"], q["recent_posts"]) == (4, 3, 2, 3, 2, 1, 1, 3)
     assert q["per_company"]["Google"] == {"posts": 2, "coding": 2, "mapped": 2}
-    reps = R.by_slug(doc)["lru-cache"]
-    assert R.recent_count(reps, TODAY) == 1 and R.recent_count(reps, TODAY, "Amazon") == 0   # Jan is > 180 days
+    assert [r["date"] for r in R.by_slug(doc)["lru-cache"]] == ["2026-12-01", "2026-01-01"]   # newest first
 
 
 def test_save_merges_with_another_miner(tmp_path):

@@ -33,7 +33,7 @@ def test_valid_pairs_and_explicit_pairs():
                           {"subpattern": "heap/top_k"}, {"subpattern": "greedy_exchange/reach"},
                           {"subpattern": "tries/prefix"}]) == [("heap", "heap/top_k"),
                                                                ("greedy_exchange", "greedy_exchange/reach")]
-    e = make_entry(topics=["Greedy", "Two heaps", "Mock"])
+    e = make_entry(topics=["Greedy", "Two heaps"])
     assert T.explicit_pairs(e) == [("heap", "heap/two_heaps")]
 
 

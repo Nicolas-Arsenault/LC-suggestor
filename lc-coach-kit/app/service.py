@@ -19,8 +19,7 @@ from datetime import date, datetime, timedelta
 from typing import Callable
 
 from . import batch as batch_mod
-from . import reports as reports_mod, speech
-from .mock_service import MockMixin
+from . import reports as reports_mod
 from . import catalog, classify, contests, coverage, dashboard_md, expected, lc_profile, decisions, estimate, heat, llm, queue, readiness, stats, store, tags
 from . import config as config_mod
 from . import skill as skill_mod
@@ -44,12 +43,11 @@ def new_id() -> str:
     return "".join(secrets.choice(_ID_ALPHABET) for _ in range(16))
 
 
-class Coach(MockMixin):
+class Coach:
     def __init__(self, paths: DataPaths, clock: Clock = datetime.now,
                  focus_picker: batch_mod.FocusPicker | None = None,
                  cli: llm.ClaudeCLI | None = None, tag_fetcher: tags.TagFetcher | None = None,
-                 auto_tags: bool = False, auto_estimates: bool = False, auto_classify: bool = False,
-                 transcriber: speech.Transcriber | None = None):
+                 auto_tags: bool = False, auto_estimates: bool = False, auto_classify: bool = False):
         """cli=None disables every LLM feature (tests, or no CLI installed). When a cli is given
         and no explicit focus_picker, batches ask the CLI to pick focus problems.
         auto_tags=True fetches LeetCode topic tags in the background automatically (see
@@ -70,9 +68,6 @@ class Coach(MockMixin):
         self.base_index = RatingsIndex.load(paths.ratings)  # zerotrac only
         self.refiner = estimate.EstimateRefiner(paths.estimates)
         self.classifier = classify.Classifier(paths.classifications)
-        self.transcriber = transcriber or speech.Transcriber(paths.data_dir / config_mod.MOCK.model_file)
-        self.mock_lock = threading.Lock()
-        self.scoring: set[str] = set()   # mock ids with a live scoring thread (see MockMixin._resume_scoring)
         self.report_miner = reports_mod.ReportMiner(paths.interview_reports, config_mod.HEAT.companies,
                                                     today=self.today)
         self.importer = lc_profile.ProfileImporter(paths.solved, today=self.today,
@@ -661,6 +656,32 @@ class Coach(MockMixin):
                                           {p: s.rating for p, s in ev.skills.items()},
                                           self._rating_of, self.attempt_patterns)
         return skill_mod.fit_solve_offset(samples)
+
+    # ---------- interview reports (feed the batch's "report" source) ----------
+    def _reports_doc(self) -> dict:
+        return self._cached(self.paths.interview_reports, reports_mod.load)
+
+    def reports_status(self) -> dict:
+        """Mining progress and quality stats for the Settings page."""
+        doc = self._reports_doc()
+        return {**reports_mod.quality(doc, self.today()), "fetched": doc.get("fetched"),
+                "job": self.report_miner.status.to_dict()}
+
+    def auto_mine_reports(self, max_age_days: int = 7) -> bool:
+        """At server start: refresh the interview reports when missing, older than `max_age_days`,
+        or when some fetched posts are not extracted yet. Returns True when a job started."""
+        doc = self._reports_doc()
+        fetched = doc.get("fetched")
+        pending = any(p.get("extracted") is None for p in doc.get("posts", {}).values())
+        if fetched and (self.today() - date.fromisoformat(fetched)).days < max_age_days and not pending:
+            return False
+        return self.start_report_mining()
+
+    def start_report_mining(self) -> bool:
+        """Fetch new interview reports and extract them with the CLI (background). Without the
+        CLI posts are still fetched and wait, unread, for a later run."""
+        extract = (lambda chunk: llm.extract_reports(self.cli, chunk)) if self.llm_available() else None
+        return self.report_miner.start(extract, set(self._catalog()))
 
     def _report_slugs(self) -> set[str]:
         """Problems asked in mined LeetCode Discuss interview reports (reports.by_slug)."""

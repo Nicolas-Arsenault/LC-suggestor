@@ -159,15 +159,6 @@ def core_patterns(band: list[int]) -> list[str]:
         out += ADVANCED_PATTERNS
     return out
 
-# Meta topics mark HOW an attempt was done, not WHAT pattern it drilled — skipped by pattern stats.
-# "Mock" = a timed talk-aloud mock interview (readiness criterion 5).
-META_TOPICS = {"mock"}
-
-
-def is_mock(entry: dict) -> bool:
-    return any(t.strip().lower() in META_TOPICS for t in entry.get("topics") or [])
-
-
 def topic_to_pattern(topic: str) -> str:
     """Map one free-text topic to a pattern key (case/whitespace-insensitive). A subpattern label
     ("Two heaps", taxonomy.py) maps to its parent pattern. Unknown → 'other'."""
@@ -181,8 +172,6 @@ def patterns_for_entry(entry: dict) -> list[str]:
     """Distinct pattern keys for an entry's topics, in topic order. Empty topics → ['other']."""
     out: list[str] = []
     for topic in entry.get("topics") or []:
-        if topic.strip().lower() in META_TOPICS:
-            continue
         key = topic_to_pattern(topic)
         if key not in out:
             out.append(key)
