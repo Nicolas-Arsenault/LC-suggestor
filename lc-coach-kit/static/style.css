@@ -125,3 +125,11 @@ ul.checklist .state.practised { color: var(--green); }
 ul.checklist .state.once { color: var(--amber); }
 ul.checklist .state.never { color: var(--muted); }
 ul.checklist li.hidden-item { opacity: 0.5; }
+
+/* weekly plan strip on Today (app.js planStrip) */
+.plan { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin: 8px 0 20px; }
+.plan .day { border: 1px solid var(--line); border-radius: 6px; padding: 4px; min-height: 56px; }
+.plan .day.today { border-color: var(--accent); }
+.plan .ok { color: var(--green); }
+@media (max-width: 480px) { .plan { grid-template-columns: repeat(4, 1fr); } }
+

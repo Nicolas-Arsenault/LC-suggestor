@@ -8,6 +8,7 @@ works no matter which directory it is launched from.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 KIT_DIR = Path(__file__).resolve().parent.parent
@@ -159,5 +160,46 @@ class ChecklistConfig:
 
 
 CHECKLIST = ChecklistConfig()
+
+
+@dataclass(frozen=True)
+class ExploreConfig:
+    """Explore suggestion (app/explore.py; user: "suggestion on problems based on unexplored patterns once in a
+    while with a little problem suggestion ... around my level").
+    per_week: problems suggested per week for the week's subpattern, one at a time (skips don't count).
+    window / wide_window: |rating - level| allowed; the wide one is tried once when nothing fits.
+    min_like_ratio: likes / (likes + dislikes) from the LeetCode catalog; filters badly written problems
+      (the prompt's "bad descriptions" filter). Problems without votes pass.
+    cooldown_weeks: a subpattern explored in the last N weeks isn't picked again while others are left.
+    history_keep: how many past weekly picks are remembered."""
+    per_week: int = 4
+    window: int = 100
+    wide_window: int = 200
+    min_like_ratio: float = 0.5
+    cooldown_weeks: int = 4
+    history_keep: int = 12
+
+
+EXPLORE = ExploreConfig()
+
+
+@dataclass(frozen=True)
+class PlanConfig:
+    """Weekly plan (app/plan.py). Weekdays: Monday = 0 … Sunday = 6.
+    contest_weekday: LeetCode's weekly contest (Sunday 02:30 UTC) and biweekly (Saturday 14:30 UTC) are both on
+      Saturday in the Americas, the user's time zone.
+    biweekly_anchor: one biweekly contest date; others are every 14 days from it. Default: Biweekly Contest 100
+      (2023-03-18), from memory — NOT verified against LeetCode. The latest logged biweekly contest, or
+      settings.biweekly_anchor, wins over it.
+    virtual_weekday: the extra practice contest that brings a week to 2 contests.
+    contest_slack_days: a contest logged up to this many days after its plan date still ticks it (a Saturday-night
+      contest logged on Sunday)."""
+    contest_weekday: int = 5
+    biweekly_anchor: date = date(2023, 3, 18)
+    virtual_weekday: int = 2
+    contest_slack_days: int = 1
+
+
+PLAN = PlanConfig()
 
 CATALOG_MAX_AGE_DAYS = 30  # app/catalog.py: re-download the LeetCode problem list when older than this (was HeatConfig.max_age_days)

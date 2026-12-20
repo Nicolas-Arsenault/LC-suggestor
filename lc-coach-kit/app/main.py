@@ -11,6 +11,7 @@ timeout, bad output) → 503 so the UI can fall back to the form.
 from __future__ import annotations
 
 import os
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,27 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
     def edit_checklist(op: dict[str, Any] = Body(...)) -> dict:
         """One edit: {op: add, label, pattern} | {op: rename, id, label} | {op: hide, id, hidden}."""
         return guard(coach.edit_checklist, op)
+
+    @app.get("/api/explore")
+    def get_explore() -> dict:
+        """This week's explore suggestion: {subpattern, label, reason, logged, per_week, problem, message}."""
+        return guard(coach.explore_view)
+
+    @app.post("/api/explore/skip")
+    def skip_explore() -> dict:
+        """Skip the open suggestion; it never comes back. 404 when there is none."""
+        return guard(coach.skip_explore)
+
+    @app.get("/api/plan")
+    def get_plan(week: str | None = None) -> dict:
+        """The plan for the week containing `week` (YYYY-MM-DD; default today)."""
+        if week is not None:
+            try:
+                day = date.fromisoformat(week)
+            except ValueError as exc:
+                raise HTTPException(422, "week must be a date YYYY-MM-DD") from exc
+            return guard(coach.plan_view, day)
+        return guard(coach.plan_view)
 
     @app.get("/api/subpatterns")
     def subpatterns() -> list[dict]:

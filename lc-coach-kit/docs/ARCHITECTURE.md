@@ -9,10 +9,12 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/config.py` | `DataPaths` (all file locations rooted at one data dir, so tests use tmp dirs); tunables. |
 | `app/store.py` | Load/validate/save `lc-log.json`; atomic writes; daily backup; merge-import. |
 | `app/patterns.py` | Ratings index, `normalize_slug`, topic → pattern mapping. |
-| `app/state.py` | App state that can't be derived from the log (served problems, archived re-solves), stored in `lc-coach-log.json` → `app_state`. |
-| `app/settings.py` | Your settings (`data/settings.json`): the level suggestions aim at, and the effective level. |
+| `app/state.py` | App state that can't be derived from the log (served problems, archived re-solves, this week's explore), stored in `lc-coach-log.json` → `app_state`. |
+| `app/settings.py` | Your settings (`data/settings.json`): level, biweekly date, virtual skip; the effective level. |
 | `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted; value triage and archive. |
 | `app/checklist.py` | Coverage checklist (`data/checklist.json`): seeded from the taxonomy, editable, never / once / practised per subpattern. |
+| `app/explore.py` | Explore suggestion: one checklist item a week (contest misses → never → once), one problem at a time at your level. |
+| `app/plan.py` | Weekly plan: Saturday weekly + biweekly, Wednesday virtual, 48 h upsolve, ticked from the contest log. |
 | `app/problems.py` | Problem filters: contest-only tags out, tag → pattern map, a problem's patterns. |
 | `app/contests.py` | Contest log v2 (`data/contests.json`): validation, v1→v2 migration, re-solve seeds for every unsolved question, upsolve status, subpattern tags, monthly summary, Knight summary. |
 | `app/service.py` | `Coach`: the only read-modify-write path (lock → load → validate → save → re-decide → save state). |
@@ -51,7 +53,7 @@ catalog, the history import, the free-text log parser and the Markdown mirror.
 - **Data:** nothing is deleted. The files above stay on disk, unread; delete them by hand if you like. Old
   `app_state` keys (band, focus, histories, `last_batch`) are ignored on load and kept on save.
 - **What replaces the batch:** you pick your own problems. Today shows the contest rating, the upsolve list and
-  the 3 most valuable due re-solves. The coverage checklist is on Progress; an occasional explore suggestion comes next.
+  the 3 most valuable due re-solves. Today also shows the week's plan, one explore suggestion and the coverage totals; the checklist is on Progress.
 - **The problem filters** (`DROP_TAGS`, `KEEP_OVERRIDE`, `TAG_TO_PATTERN`, `patterns_of`, `is_interview_class`)
   moved from `batch.py` to `problems.py`, for the explore suggestion.
 
@@ -77,6 +79,46 @@ catalog, the history import, the free-text log parser and the Markdown mirror.
 - **Limitation:** solves of unclassified problems with only plain topics ("Heap") count for no item until the
   classifier reaches them.
 
+## Explore suggestion (`explore.py`; user decision 2026-12-19)
+**Why:** the user picks their own problems, but wants "suggestion on problems based on unexplored patterns once in
+a while with a little problem suggestion", "around my level". This is the only suggestion the app makes.
+- **The week's item** (chosen the first time Today or `/api/explore` is opened in a week, Monday start):
+  1. checklist items with a contest miss (`missed_in_contest`): "missed in Weekly Contest 530"
+  2. items never practised: "never practised"
+  3. items practised once (1–3 solved): "practised once · 2 solved"
+  - Checklist order within a tier. Hidden and practised items are skipped, and so are items without candidates
+    (custom items never have any: they aren't classified).
+  - Items picked in the last `cooldown_weeks` = 4 weeks go last, so weeks rotate even when you skip.
+- **One problem at a time, up to `per_week` = 4 a week.** The next appears once the current one is logged (an
+  entry for that problem dated on or after the suggestion). *Skip* marks it skipped: it never returns and doesn't
+  count. When the item runs out mid-week, the next ranked item takes over (`explore.tried`).
+- **Candidates:** classified into the item's subpattern; contest rating within level ± 100 (`window`), else ± 200
+  once (`wide_window`); never attempted (not in your log, not in your imported LeetCode solves, never shown before);
+  `problems.is_interview_class` (contest-only topics such as segment trees out); likes / (likes + dislikes) ≥ 0.5
+  from the catalog when it has votes (the prompt's "bad descriptions" filter). Premium problems are allowed (the
+  user has Premium). Order: nearest to your level, then better liked, then slug.
+- **State:** `app_state.explore` (see *`state.py`*). Shown problems go into `served` as `explore`.
+- **After logging:** the problem is a normal log entry; a miss enters the re-solve queue like any other.
+- **Real data (2026-12-19, level 1500):** the first pick was "In-place index marking" (one candidate at ±200);
+  after skipping it, "Matrix traversal" gave Rotating the Box (1537) and others. About 5 ms a call.
+
+## Weekly plan (`plan.py`; user decision 2026-12-19)
+**Why:** the prompt asked for a weekly plan around 2 contests a week and upsolving within 48 hours.
+- **Days** (Monday → Sunday, `PlanConfig`; weekday numbers Monday = 0):
+  - **Saturday:** weekly contest; also the biweekly every 14 days from the anchor. In the Americas both happen on
+    Saturday (weekly Sunday 02:30 UTC, biweekly Saturday 14:30 UTC).
+  - **Wednesday:** a virtual contest, so the week has 2 contests. Dropped on biweekly weeks while
+    `skip_virtual_on_biweekly` (setting, default true).
+  - **Saturday + `upsolve_days` (Monday):** "Upsolve Sat's contest(s)".
+  - Other days: "Re-solves + your practice".
+- **Biweekly anchor**, in order: `settings.biweekly_anchor` → the latest logged biweekly contest →
+  `PlanConfig.biweekly_anchor` = 2023-03-18 (Biweekly Contest 100). **That default date is from memory and not
+  verified**; Today's `why` says when it's in use. Log one biweekly contest, or set the date on Progress → Data,
+  to fix it for good.
+- **Done ticks** (from `contests.json`): a weekly/biweekly logged on the plan date or the day after
+  (`contest_slack_days` = 1, a Saturday-night contest logged on Sunday); a virtual logged any day of that week; an
+  upsolve once that Saturday's logged contests have no open question (no logged contest → not done).
+
 ## Your level (`settings.py`, `data/settings.json`)
 The level is what suggestions aim at. The app never estimates it (user: "you don't manage that").
 - **Effective level:** the value you set on Progress → Data → *Your level*; else the latest live contest
@@ -86,7 +128,9 @@ The level is what suggestions aim at. The app never estimates it (user: "you don
   `null` follows your contest rating again. Unknown keys, booleans and out-of-range values → 422; nothing is written.
 - **Effect:** topic tags and classification fetch problems within ±200 of the level (`service.NEAR_LEVEL`).
   A level change starts both background jobs.
-- **File:** `data/settings.json`, written atomically; a missing file means the defaults.
+- **File:** `data/settings.json` = `{level, biweekly_anchor, skip_virtual_on_biweekly}` (the last two are for
+  the weekly plan; anchor must be a real `YYYY-MM-DD` date or null, skip a boolean), written atomically; a missing
+  file means the defaults.
 
 ## `store.py`
 - **Schema validation** (`validate_entry`/`validate_log`): exact 15-key set, `kind` ∈ core/stretch/redo/drill,
@@ -229,8 +273,8 @@ then replays each problem's attempts oldest first:
 ## API (`app/main.py` → `app/service.py`)
 | Method | Path | Does |
 |---|---|---|
-| GET | `/api/today` | `knight` (contest summary incl. `history`), `level` (`{level, source, stored}`), `reviews` (the top `daily_reviews` due re-solves in triage order: `slug, name, url, rating, due, source`), `due_count`, `daily_reviews`, `upsolve` (open contest questions with deadlines) |
-| GET | `/api/progress` | buckets (live and history), trailing rate, recent 10, `queue` (due items in triage order, then not-yet-due), `archived` (`slug, name, url, date`), classification status, imported counts, `level`, history/live counts |
+| GET | `/api/today` | `knight` (contest summary incl. `history`), `plan` (as `/api/plan`), `explore` (as `/api/explore`), `coverage` (checklist summary), `level` (`{level, source, stored}`), `reviews` (the top `daily_reviews` due re-solves in triage order: `slug, name, url, rating, due, source`), `due_count`, `daily_reviews`, `upsolve` (open contest questions with deadlines) |
+| GET | `/api/progress` | buckets (live and history), trailing rate, recent 10, `queue` (due items in triage order, then not-yet-due), `archived` (`slug, name, url, date`), classification status, imported counts, `level`, `settings`, history/live counts |
 | GET / PUT | `/api/settings` | `{settings, effective_level}` / `{"level": int \| null}` (see *Your level*); 422 on bad input |
 | POST | `/api/queue/{slug}/restore` | bring an archived re-solve back into the queue; 404 if it isn't archived |
 | GET / POST | `/api/entries` | list (newest first) / add. The server sets `id`, `ts`, and defaults (`date`=today, cap 30, …); `rating`/`url` come from zerotrac when the name resolves. Returns `{entry, scheduled}`. |
@@ -239,6 +283,9 @@ then replays each problem's attempts oldest first:
 | PATCH | `/api/contests/{id}/questions/{n}` | `{upsolved?, upsolved_date?, subpatterns?}` for Q`n`. 404 for an unknown id or n. |
 | POST | `/api/contests/suggest-tags` | `{url}` → `{slug, subpatterns, source: cache\|claude}`; 503 without the CLI. Nothing saved. |
 | GET / POST | `/api/checklist` | the checklist view (`summary`, `practised_at`, `groups` → `items` with `solved`, `state`, `missed_in_contest`) / one edit: `{op: add, label, pattern}`, `{op: rename, id, label}`, `{op: hide, id, hidden}`. 422 on bad input, 404 for an unknown id; nothing written on error. |
+| GET | `/api/explore` | this week's suggestion `{subpattern, label, reason, logged, per_week, problem: {slug, title, rating, url, window} \| null, message}`; advances the weekly state |
+| POST | `/api/explore/skip` | skip the open suggestion (it never returns; doesn't count toward the week); 404 when none |
+| GET | `/api/plan?week=YYYY-MM-DD` | the plan for that date's week (default: this week); 422 on a bad date |
 | GET | `/api/subpatterns` | the taxonomy with ids, for the tag picker |
 | PUT | `/api/contests/{id}/rating` | `{rating_after, rating_before?}`: set ratings once LeetCode publishes them (rating_before changes only when sent). 404 for an unknown id. |
 | DELETE | `/api/contests/{id}` | remove a contest and its queued questions. 404 for an unknown id. |
@@ -262,9 +309,10 @@ status. Each screen has one primary action.
 - **Colour (2026-12-19):** the accent is warm orange (`#c2410c` light, `#fb923c` dark; dark buttons use dark text
   for contrast). Green / red / grey are status colours.
 - **Today (since 2026-12-19):** Knight (rating → ~target, sparkline once 2+ rated live contests, a reminder after
-  `remind_days` without one), the **Upsolve** list (only when something is open), then **Re-solves**: the 3 most
-  valuable due ones, each with its LeetCode link and a **Log** link that prefills the Log form (kind `redo`).
-  "3 of N due shown" when more are due. Then *Log a solve*.
+  `remind_days` without one), the **week strip** (7 day cells, today outlined, ✓ done / ○ to do), the **Upsolve**
+  list (only when something is open), **Re-solves**: the 3 most valuable due ones, each with its LeetCode link and
+  a **Log** link that prefills the Log form (kind `redo`; "3 of N due shown" when more are due), **Explore**: one
+  problem with its reason, `x/4 this week` and *skip*, then the coverage totals and *Log a solve*.
 - **Log:** the free-text box (when the Claude CLI is available) → the structured form, primary action **Save**.
 - **Progress:**
   - **Activity** heatmap: the last 16 weeks (Monday-first columns), 5-step accent ramp by entries a day; built
@@ -274,8 +322,8 @@ status. Each screen has one primary action.
   - weakness buckets (live, or history when there are no live entries yet), trailing cold clean-rate
   - the first 15 of the queue, then the **archived** re-solves with a **Restore** button each
   - recent 10, and a link to **Entries** (edit/delete)
-  - a collapsed **Data** section: *Your level* (number input; empty = follow the contest rating), history import,
-    topic tags
+  - a collapsed **Data** section: *Your level* (number input; empty = follow the contest rating), *Weekly plan*
+    (biweekly date, skip-virtual checkbox), history import, topic tags
   - Removed 2026-12-19: readiness, pattern rating bars, subpattern coverage, band history, the readiness chart.
 - **Charts (`charts.js`, inline SVG, no library; user: "not stick graphs"):** monotone cubic curves (Fritsch–Carlson,
   so a curve never shows a peak or dip the data doesn't have). One series → soft area fill and its latest value at
