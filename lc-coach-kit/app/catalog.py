@@ -29,7 +29,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable
 
-from .config import DEFAULT_DATA_DIR, HEAT, DataPaths
+from .config import CATALOG_MAX_AGE_DAYS, DEFAULT_DATA_DIR, DataPaths
 from .store import load_json, save_json_atomic
 from .tags import GRAPHQL_URL, USER_AGENT, PostJSON, TagFetchError, urllib_post_json
 
@@ -112,7 +112,7 @@ def load(path: Path) -> dict[str, dict]:
 
 def ensure_catalog(paths: DataPaths, post: PostJSON = urllib_post_json,
                    sleep: Callable[[float], None] = time.sleep, today: date | None = None,
-                   max_age_days: int = HEAT.max_age_days, log=print, force: bool = False) -> str:
+                   max_age_days: int = CATALOG_MAX_AGE_DAYS, log=print, force: bool = False) -> str:
     """Download when missing, older than max_age_days, or `force`. Never raises.
     Returns "fresh" | "downloaded" | "kept-stale" | "unavailable" (like heat.ensure_heat)."""
     today = today or date.today()

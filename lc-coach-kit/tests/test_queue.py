@@ -116,7 +116,7 @@ def test_real_queue_contains_known_failures(real_data_dir):
     assert boats.stage == 1
 
 
-# ---------- Knight push: order + contest seeds ----------
+# ---------- triage + contest seeds ----------
 SEED = {"slug": "grid-game", "name": "Grid Game", "source": "contest", "reason": "pattern",
         "since": "2026-12-05", "due": "2026-12-06"}
 
@@ -131,12 +131,11 @@ def test_triage_contest_first_then_by_value():
     assert triage([], {}) == []
 
 
-def test_value_weighs_heat_gap_freshness_and_reason():
-    item = only([att(10, **MISS)])
-    today = date(2026, 12, 15)
-    assert value(item, 1.0, 0.0, today) == pytest.approx(1.5 * 1.3)          # fresh, recognition miss
-    assert value(item, 2.0, 100.0, today) == pytest.approx(2 * 2 * 1.5 * 1.3)
-    assert value(item, 1.0, 0.0, date(2026, 12, 30)) == pytest.approx(1.3)   # 20 days later: not fresh
+def test_value_weighs_freshness_reason_and_overdue_days():
+    item = only([att(10, **MISS)])                                           # due 2026-12-13
+    assert value(item, date(2026, 12, 13)) == pytest.approx(1.5 * 1.3)      # fresh, recognition miss, due today
+    assert value(item, date(2026, 12, 15)) == pytest.approx(1.5 * 1.3 * (1 + 2 / 30))
+    assert value(item, date(2026, 12, 30)) == pytest.approx(1.3 * (1 + 17 / 30))   # 20 days later: not fresh
 
 
 def test_solved_bug_miss_converts_after_one_clean_resolve():

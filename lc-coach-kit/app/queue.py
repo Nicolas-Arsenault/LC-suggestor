@@ -128,16 +128,16 @@ def due_items(queue: list[QueueItem], today: date) -> list[QueueItem]:
     return [i for i in queue if i.due <= today]
 
 
-def value(item: QueueItem, boost: float, gap: float, today: date, cfg: QueueConfig = QUEUE) -> float:
-    """How much re-solving this item is worth now (triage, user decision 2026-12-19).
+def value(item: QueueItem, today: date, cfg: QueueConfig = QUEUE) -> float:
+    """How much re-solving this item is worth now (triage; config.QueueConfig).
 
-    boost: big-tech boost of the problem (heat.boost, 1 for never-asked); gap: how far its weakest
-    pattern sits below the bar (PatternSkill.gap, 0 when passing). Fresh lessons (last attempt at
-    most fresh_days ago) and recognition/model misses ("pattern", "state") count more.
+    Fresh lessons (last attempt at most fresh_days ago) and recognition/model misses ("pattern",
+    "state") count more, and so does waiting longer: × (1 + days overdue / overdue_scale).
+    Before 2026-12-19 this also used the big-tech boost and the pattern gap (removed with the engine).
     """
     fresh = item.last_attempt is not None and (today - item.last_attempt).days <= cfg.fresh_days
-    return (boost * (1.0 + gap / cfg.gap_scale) * (cfg.freshness if fresh else 1.0)
-            * dict(cfg.reason_factor).get(item.last_reason, 1.0))
+    return ((cfg.freshness if fresh else 1.0) * dict(cfg.reason_factor).get(item.last_reason, 1.0)
+            * (1.0 + max(0, item.days_overdue(today)) / cfg.overdue_scale))
 
 
 def triage(due: list[QueueItem], values: dict[str, float]) -> list[QueueItem]:

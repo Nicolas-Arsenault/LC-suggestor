@@ -14,7 +14,7 @@ the full log or the full ratings file. (The paste-code debrief and its log diges
 2026-12-08 by user request.)
 
 Failure modes → LLMError with a human-readable message (CLI missing, timeout, non-zero exit,
-is_error, unparsable output). Callers degrade gracefully (form fallback, random focus picks).
+is_error, unparsable output). Callers degrade gracefully (form fallback, tags picked by hand).
 Env: LC_CLAUDE_BIN (default "claude"), LC_CLAUDE_MODEL (default: the CLI's own default),
 LC_CLAUDE_TIMEOUT seconds (default 120).
 """
@@ -27,9 +27,6 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
-from pathlib import Path
-
-from .patterns import PATTERNS
 
 
 
@@ -88,11 +85,6 @@ def parse_envelope(stdout: str) -> dict:
         raise LLMError("Claude CLI answer was not a JSON object")
     return out
 
-
-def read_kit_doc(data_dir: Path, name: str, fallback: str) -> str:
-    """Kit docs are private (git-ignored); use a short built-in fallback when absent."""
-    path = data_dir / name
-    return path.read_text(encoding="utf-8") if path.exists() else fallback
 
 
 # ---------------------------------------------------------------- tasks
@@ -170,74 +162,6 @@ def parse_free_text(cli: ClaudeCLI, text: str, prefill: dict | None = None) -> d
     return draft
 
 
-PICK_SCHEMA = {
-    "type": "object",
-    "properties": {"slugs": {"type": "array", "items": {"type": "string"}}},
-    "required": ["slugs"],
-}
-
-FILTER_FALLBACK = ("KEEP reusable interview patterns and canonical classics; DROP exotic number theory, "
-                   "game theory, brainteasers, probability, and contest-specific one-off tricks.")
-
-
-def pick_focus(cli: ClaudeCLI, candidates: list[dict], focus: str, k: int, filter_doc: str) -> list[str]:
-    """Ask the CLI which `k` candidates (≤40, title+rating only) best drill `focus` and pass the
-    interview-class rubric. Returns slugs; the caller ignores any slug not in candidates."""
-    lines = "\n".join(f"{c['slug']} | {c['title']} | {round(c['rating'])}" for c in candidates)
-    prompt = f"""Pick exactly {k} LeetCode problems from the candidate list that best drill the pattern
-"{PATTERNS.get(focus, focus)}" and are interview-class per this rubric:
-
-{filter_doc[:2500]}
-
-Prefer problems where the pattern is disguised (recognition practice), spread across sub-variants,
-and avoid near-duplicates. Return their slugs exactly as written.
-
-Candidates (slug | title | rating):
-{lines}"""
-    return [str(s) for s in cli.run_json(prompt, PICK_SCHEMA).get("slugs", [])]
-
-
-# ---------------------------------------------------------------- rating estimates (estimate.py)
-
-ESTIMATE_SCHEMA = {
-    "type": "object",
-    "properties": {"ratings": {"type": "array", "items": {
-        "type": "object",
-        "properties": {"slug": {"type": "string"}, "rating": {"type": "number"}},
-        "required": ["slug", "rating"]}}},
-    "required": ["ratings"],
-}
-
-
-def estimate_ratings(cli: ClaudeCLI, items: list[dict], anchors: list[dict]) -> dict[str, float]:
-    """Ask the CLI for zerotrac-scale ratings of `items` ({slug, title, difficulty, data}), given
-    calibration `anchors` ({title, rating}). Returns {slug: rating}; only slugs that were asked
-    are kept, and the caller clamps the values (estimate.clamp_cli). Raises LLMError on failure."""
-    anchor_lines = "\n".join(f"{a['title']} = {a['rating']}" for a in anchors)
-    lines = "\n".join(f"{i['slug']} | {i['title']} | {i['difficulty']} | data model ≈ {i['data']}"
-                      for i in items)
-    prompt = f"""Estimate the zerotrac rating of each LeetCode problem below. zerotrac rates problems on
-the contest Elo scale (a ~1500 problem is solved by a ~1500-rated contestant half the time).
-
-Calibration, real zerotrac ratings:
-{anchor_lines}
-
-Each line also gives a rough data-model estimate from difficulty + acceptance rate. It has a typical
-error of ±175 and is least reliable for old classics (problem numbers below ~750). Judge each problem
-by the insight and implementation it needs in a timed setting, not by how famous it is.
-
-Problems (slug | title | difficulty | data estimate):
-{lines}
-
-Return one rating per slug, slugs exactly as written."""
-    asked = {i["slug"] for i in items}
-    out: dict[str, float] = {}
-    for r in cli.run_json(prompt, ESTIMATE_SCHEMA).get("ratings", []):
-        if isinstance(r, dict) and r.get("slug") in asked and isinstance(r.get("rating"), (int, float)):
-            out[r["slug"]] = float(r["rating"])
-    return out
-
-
 # ---------------------------------------------------------------- classification (classify.py)
 
 def _classify_schema() -> dict:
@@ -277,42 +201,3 @@ Return every slug exactly as written."""
         if isinstance(p, dict) and p.get("slug") in asked:
             out[p["slug"]] = [{"subpattern": s} for s in p.get("subpatterns") or [] if s in SUBPATTERNS][:2]
     return out
-
-
-# ---------------------------------------------------------------- interview reports (reports.py)
-
-REPORTS_SCHEMA = {
-    "type": "object",
-    "properties": {"posts": {"type": "array", "items": {
-        "type": "object",
-        "properties": {
-            "topic": {"type": "string"},
-            "problems": {"type": "array", "items": {
-                "type": "object",
-                "properties": {"slug": {"type": "string"}, "problem": {"type": "string"},
-                               "follow_ups": {"type": "array", "items": {"type": "string"}},
-                               "round": {"type": "string"}},
-                "required": ["slug", "problem", "follow_ups", "round"]}}},
-        "required": ["topic", "problems"]}}},
-    "required": ["posts"],
-}
-
-
-def extract_reports(cli: ClaudeCLI, posts: list[dict]) -> dict[str, list[dict]]:
-    """Interview-experience posts → per topic: the CODING problems asked (+ follow-ups).
-    `slug` must be the exact LeetCode problem when confident, else "" (reports.py validates it)."""
-    body = "\n\n".join(f"=== POST {p['topic']} ({p['company']}) — {p['title']}\n{p['content']}" for p in posts)
-    prompt = f"""You read software-engineering interview reports and extract the CODING questions asked.
-For every post return its topic id and a list of coding problems (empty list when the post has none:
-behavioral, system design only, questions about chances/compensation, etc.).
-Per problem:
-- slug: the LeetCode problem's URL slug (e.g. "time-based-key-value-store") ONLY when you are confident
-  the question is that LeetCode problem or a trivially reworded version of it; otherwise "".
-- problem: one line describing what was asked, in your words.
-- follow_ups: the follow-up questions the interviewer asked, as reported (one line each; [] if none).
-- round: "phone", "onsite", "oa" or "" if unclear.
-Never invent problems or follow-ups that the post doesn't report.
-
-{body}"""
-    raw = cli.run_json(prompt, REPORTS_SCHEMA)
-    return {str(p.get("topic")): list(p.get("problems") or []) for p in raw.get("posts") or []}

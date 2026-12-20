@@ -1,4 +1,4 @@
-// Progress graphs (readiness % over time, pattern bars, daily activity), the contest
+// Progress graphs (daily activity), the contest
 // rating chart + Today sparkline.
 // Loaded after app.js; wraps its Today/Progress routes and appends to them. Inline SVG, no library.
 // Style (2026-12-19, user: "not stick graphs"): smooth monotone curves, soft area fill, hover crosshair.
@@ -152,21 +152,6 @@ function sparkline(history, target) {
 // patterns: skill.to_dict() rows; sorted by rating, highest first; colour = status; dashed marker = the bar.
 // Axis: from 50 under the weakest pattern (floor, at most 1400 down) to 100 over the bar or the best
 // pattern, so the differences that matter around the bar fill the width instead of empty headroom.
-function patternBars(patterns, bar, focus) {
-  const rs = patterns.map((x) => x.rating);
-  const lo = Math.max(1400, Math.floor((Math.min(...rs, bar) - 50) / 50) * 50);
-  const hi = Math.ceil((Math.max(...rs, bar) + 100) / 50) * 50;
-  const pos = (r) => `${(100 * (Math.min(Math.max(r, lo), hi) - lo)) / (hi - lo)}%`;
-  const rows = patterns.slice().sort((a, b) => b.rating - a.rating).map((x) =>
-    h("div", { class: `pbar${x.pattern === focus ? " focus" : ""}`, tabindex: 0,
-               title: `${x.label} · ${x.rating} · ${x.attempts} attempts · fail ${pct(x.fail_rate)} · ${x.state}` },
-      h("span", { class: "name" }, x.label),
-      h("span", { class: "track" }, h("span", { class: `fill ${x.state}`, style: `width:${pos(x.rating)}` }),
-        h("span", { class: "mark", style: `left:${pos(bar)}` })),
-      h("span", { class: "val" }, x.rating)));
-  return h("div", { class: "pbars", role: "list", "aria-label": `Pattern ratings, bar ${bar}` }, rows);
-}
-
 // ---------- Progress: daily activity ----------
 // entries: the log (/api/entries). Last ACT_WEEKS weeks, Monday-first columns; 5-step accent ramp by count.
 const ACT_WEEKS = 16;
@@ -193,21 +178,6 @@ function activityHeatmap(entries) {
 
 window.LC_SPARK = sparkline;
 window.LC_RATING_CHART = ratingChart;
-window.LC_PATTERN_BARS = patternBars;
-
-async function progressGraphs() {
-  const g = await api("/api/progress/history");
-  const out = h("section", {}, h("h1", {}, "Over time"));
-  if (g.readiness.length) {
-    out.append(h("p", { class: "muted small" }, "Readiness",
-      why("Expected readiness: ≈ share of recent big-tech questions you'd clean-solve. " +
-        "Replayed weekly from your log; early points use today's data, so they're approximate.")),
-    lineChart([{ name: "Readiness", color: "var(--accent)",
-                 points: g.readiness.map((r) => ({ x: r.date, y: r.value, label: `${r.value}% (${r.attempts} attempts)` })) }],
-              { yMin: 0, yMax: 100, yTicks: [0, 50, 100], fmt: (v) => `${v}%` }));
-  } else out.append(h("p", { class: "muted small" }, "Readiness shows once you've logged attempts"));
-  return out;
-}
 
 function wrapRoute(name, after) {
   const orig = window.LC_ROUTES[name];
@@ -217,14 +187,7 @@ function wrapRoute(name, after) {
   };
 }
 
-// "Over time" goes above the collapsed Data section, which stays last
-wrapRoute("progress", async () => {
-  const node = await progressGraphs();
-  const data = view.querySelector("details.data");
-  if (data) data.before(node); else view.append(node);
-  return null;
-});
-// activity goes near the top of Progress (after readiness), so gaps in practice are the first thing seen
+// activity goes near the top of Progress, so gaps in practice are the first thing seen
 wrapRoute("progress", async () => {
   const node = activityHeatmap(await api("/api/entries"));
   const first = view.querySelector("section");

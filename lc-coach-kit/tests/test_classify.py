@@ -1,17 +1,13 @@
-"""taxonomy.py, classify.py and how attempts/batches use the classification. CLI always faked."""
+"""taxonomy.py, classify.py and how attempts use the classification. CLI always faked."""
 
 import json
-import random
-from datetime import date
 
 import pytest
 
 from app import classify as K
 from app import taxonomy as T
-from app.batch import generate_batch, patterns_of
 from app.config import DataPaths
-from app.patterns import PATTERNS, RatingsIndex, core_patterns, topic_to_pattern
-from app.state import CoachState
+from app.patterns import PATTERNS, core_patterns, topic_to_pattern
 from tests.conftest import SAMPLE_RATINGS, make_entry, make_log
 
 
@@ -72,16 +68,6 @@ def test_agreement_ignores_catch_all_tags():
     assert K.agreement(classes, tags) == {"n": 2, "agree": 0.5}
 
 
-def test_batch_focus_uses_classification_where_tags_cannot_see():
-    ratings = [{"rating": 1650, "title": f"P{i}", "slug": f"p{i}"} for i in range(30)]
-    idx = RatingsIndex.from_list(ratings)
-    classes = {"p7": [("intervals_sweep", "intervals_sweep/merge_insert")]}
-    tags = {"p7": ["array", "sorting"]}                             # LeetCode tags miss the pattern
-    assert patterns_of("p7", tags) == {"arrays_hashing"}
-    assert patterns_of("p7", tags, classes) == {"intervals_sweep"}
-    st = CoachState(band=[1600, 1750], band_since_ts=0, focus="intervals_sweep", focus_since_ts=0)
-    b = generate_batch(st, [], idx, [], random.Random(3), tags=tags, classes=classes, focus_rating=1600)
-    assert b.served.get("p7") == "focus" and b.focus_tagged >= 1
 
 
 # ------------------------------------------------------------------ service
@@ -92,7 +78,6 @@ def coach(tmp_path):
     p = DataPaths(tmp_path)
     p.log.write_text(json.dumps(make_log([])))
     p.ratings.write_text(json.dumps(SAMPLE_RATINGS))
-    p.coach_log.write_text(json.dumps({"meta": {"band": [1600, 1750]}}))
     return Coach(p), p
 
 
@@ -110,22 +95,12 @@ def test_attempt_pairs_priority(coach):
     assert c.attempt_pairs(e2) == [("greedy_exchange", "greedy_exchange/exchange")]  # 1. your pick wins
 
 
-def test_ratings_follow_the_classification(coach):
-    c, p = coach
-    c.add_entry({"name": "2860. Happy Students", "topics": ["Greedy"], "solved": True, "rating": 1625})
-    before = {x["pattern"]: x["attempts"] for x in c.progress_view()["patterns"]}
-    assert before["greedy_exchange"] == 1 and before["adhoc_observation"] == 0
-    write_classes(p, {"happy-students": [{"subpattern": "adhoc_observation/reduce_sort_count"}]})
-    after = {x["pattern"]: x["attempts"] for x in c.progress_view()["patterns"]}
-    assert after["greedy_exchange"] == 0 and after["adhoc_observation"] == 1
-
-
 def test_classify_targets_order_and_view(coach):
     c, p = coach
     c.add_entry({"name": "Some Unrated Classic", "topics": ["Heap"], "solved": True})
     targets = [t["slug"] for t in c.classify_targets()]
     assert targets[0] == "some-unrated-classic"                    # logged problems first
-    assert "grid-game" in targets                                  # band candidates after
+    assert "happy-students" in targets and "grid-game" not in targets   # rated within level (1500) ± 200 after
     v = c.classification_view("Some Unrated Classic")
     assert v["classified"] == [] and any(g["pattern"] == "heap" and "Two heaps" in g["subpatterns"] for g in v["menu"])
     assert c.progress_view()["classify"]["classified"] == 0

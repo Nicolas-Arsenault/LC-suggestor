@@ -96,9 +96,9 @@ def test_background_job_does_not_block(tmp_path):
     assert not f.status.running and f.status.fetched == 1
 
 
-# ---------- API + batch integration ----------
+# ---------- API ----------
 
-def test_api_fetch_then_batch_uses_tags(paths):
+def test_api_fetch_fills_the_cache(paths):
     in_band = [f"p{i}" for i in range(100, 251)]
     fake = FakeLeetCode({s: reply(["line-sweep"] if i % 5 == 0 else ["array"]) for i, s in enumerate(in_band)})
     fetcher = tags.TagFetcher(paths.data_dir / "tags_cache.json", post=fake, sleep=lambda _: None)
@@ -109,8 +109,6 @@ def test_api_fetch_then_batch_uses_tags(paths):
     fetcher.join(10)
     st = c.get("/api/tags/status").json()
     assert st["cached"] > 0 and not st["running"]
-    b = c.post("/api/batch", params={"seed": 2}).json()
-    assert not any("untagged" in n for n in b["notes"])   # focus (intervals) now found via tags
     assert c.post("/api/tags/fetch", json={"limit": 0}).status_code == 422
 
 
@@ -139,13 +137,13 @@ def test_auto_fetch_starts_and_fills_cache(paths):
     assert coach.auto_fetch_tags() is False          # nothing left to fetch
 
 
-def test_auto_fetch_runs_after_a_batch(paths):
+def test_auto_fetch_runs_after_a_level_change(paths):
     from test_api import RATINGS
     fake = FakeLeetCode({r["slug"]: reply(["greedy"]) for r in RATINGS})
     coach, fetcher = auto_coach(paths, fake)
-    coach.make_batch(seed=1)
+    coach.update_settings({"level": 1700})
     fetcher.join(5)
-    assert fake.calls                                 # started by the batch, no click needed
+    assert fake.calls                                 # problems near the new level get tagged, no click needed
 
 
 def test_auto_fetch_does_not_retry_after_a_block(paths):

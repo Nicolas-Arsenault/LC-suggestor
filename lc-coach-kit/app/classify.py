@@ -143,7 +143,7 @@ class Classifier:
 def main(argv: list[str]) -> int:
     """`python -m app.classify --check [data_dir]`: agreement of the cached classification with
     LeetCode tags (no CLI calls)."""
-    from .batch import TAG_TO_PATTERN
+    from .problems import TAG_TO_PATTERN
     from .catalog import load as load_catalog
     from .config import DEFAULT_DATA_DIR, DataPaths
     if "--check" not in argv:

@@ -1,3 +1,4 @@
+"""App state (app/state.py): served + archived only; older keys are ignored on load and kept on save."""
 import json
 
 import pytest
@@ -5,92 +6,36 @@ import pytest
 from app import state as st
 from app.store import StoreError
 
-COACH = {
-    "meta": {"band": [1600, 1750]},
-    "pattern_status": {
-        "binary_search_on_answer": {"status": "graduated"},
-        "two_pointers": {"status": "graduated-maintenance"},
-        "intervals_sweep": {"status": "acquiring"},
-        "prefix_difference_array": {"status": "acquired"},
-        "greedy_exchange": {"status": "WEAK-priority"},
-        "tries": {"status": "to-drill"},
-        "heap": {"status": "something-new"},
-        "not_a_pattern": {"status": "graduated"},
-    },
-    "problems": [{"slug": "keep-me"}],
-}
+
+def test_missing_file_or_key_means_empty_state(tmp_path):
+    assert st.load_state(tmp_path / "none.json") == st.CoachState()
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"meta": {"band": [1600, 1750]}}))
+    assert st.load_state(p) == st.CoachState()
 
 
-def test_seed_band_from_meta_and_focus_from_ratings():
-    s = st.seed_from_coach_log(COACH, baseline_ts=123)
-    assert s.band == [1600, 1750]
-    assert s.band_since_ts == s.focus_since_ts == 123
-    # no data: every pattern sits at the prior → the most interview-frequent core pattern leads
-    assert s.focus == "arrays_hashing"
+def test_old_state_keys_are_ignored_on_load_and_preserved_on_save(tmp_path):
+    p = tmp_path / "c.json"
+    old = {"band": [1600, 1750], "band_since_ts": 0, "focus": "heap", "focus_since_ts": 0,
+           "served": {"a": "tail"}, "archived": {"b": {"date": "2026-12-01"}}, "served_src": {}}
+    p.write_text(json.dumps({"meta": {"x": 1}, "problems": [1], "app_state": old}))
+    s = st.load_state(p)
+    assert s == st.CoachState(served={"a": "tail"}, archived={"b": {"date": "2026-12-01"}})
+    s.served["c"] = "explore"
+    st.save_state(p, s)
+    doc = json.loads(p.read_text())
+    assert doc["meta"] == {"x": 1} and doc["problems"] == [1]                  # other keys untouched
+    assert doc["app_state"]["band"] == [1600, 1750] and doc["app_state"]["focus"] == "heap"   # old keys kept
+    assert doc["app_state"]["served"] == {"a": "tail", "c": "explore"}
 
 
-def test_seed_focus_uses_the_log():
-    from datetime import date
-    from conftest import make_entry
-    misses = [make_entry(id=f"m{i}", ts=200 + i, date="2026-12-06", topics=["Union-Find"],
-                         solved=False, reason="pattern") for i in range(6)]
-    s = st.seed_from_coach_log(COACH, 0, misses, date(2026, 12, 7))
-    assert s.focus == "union_find"
+def test_save_creates_the_file(tmp_path):
+    p = tmp_path / "new.json"
+    st.save_state(p, st.CoachState(served={"x": "contest"}))
+    assert json.loads(p.read_text()) == {"app_state": {"served": {"x": "contest"}, "archived": {}}}
 
 
-def test_legacy_state_keys_are_dropped_on_load():
-    old = st.seed_from_coach_log(COACH, 0).to_dict()
-    old.update(pattern_status={"heap": "graduated"}, focus_rating_offset=-50, roadmap=["heap"])
-    assert st.CoachState.from_dict(old) == st.seed_from_coach_log(COACH, 0)
-
-
-def test_seed_without_band_fails_closed():
-    with pytest.raises(StoreError, match="meta.band"):
-        st.seed_from_coach_log({"meta": {}}, 0)
-
-
-def test_save_and_load_round_trip_preserves_other_keys(tmp_path):
-    path = tmp_path / "lc-coach-log.json"
-    path.write_text(json.dumps(COACH))
-    seeded = st.load_state(path, baseline_ts=5)
-    seeded.served["grid-game"] = "tail"
-    st.save_state(path, seeded)
-    raw = json.loads(path.read_text())
-    assert raw["problems"] == [{"slug": "keep-me"}]
-    assert st.load_state(path, baseline_ts=999) == seeded   # persisted, not re-seeded
-
-
-@pytest.mark.parametrize("bad", [
-    {"band": [1750, 1600]},
-    {"band": [1600]},
-    {"unknown_field": 1},
-])
+@pytest.mark.parametrize("bad", ["nope", {"served": []}, {"archived": "x"}])
 def test_invalid_state_rejected(bad):
-    good = st.seed_from_coach_log(COACH, 0).to_dict()
-    good.update(bad)
     with pytest.raises(StoreError):
-        st.CoachState.from_dict(good)
-
-
-def test_real_coach_log_seeds(tmp_path):
-    from app.config import DEFAULT_DATA_DIR
-    from app.patterns import CORE_PATTERNS
-    from app.store import load_log
-    src = DEFAULT_DATA_DIR / "lc-coach-log.json"
-    if not src.exists() or not (DEFAULT_DATA_DIR / "lc-log.json").exists():
-        pytest.skip("private data/ files not present")
-    log = load_log(DEFAULT_DATA_DIR / "lc-log.json")
-    s = st.seed_from_coach_log(json.loads(src.read_text()), log["settings"].get("statsSinceTs", 0),
-                               log["entries"])
-    assert s.focus in CORE_PATTERNS and len(s.band) == 2
-
-
-def test_make_slot_of_resolves_entry_names_to_served_slugs():
-    from conftest import SAMPLE_RATINGS, make_entry
-    from app.patterns import RatingsIndex
-    s = st.seed_from_coach_log(COACH, 0)
-    s.served["grid-game"] = "tail"
-    slot_of = st.make_slot_of(s, RatingsIndex.from_list(SAMPLE_RATINGS))
-    assert slot_of(make_entry(name="2017. Grid Game")) == "tail"
-    assert slot_of(make_entry(name="https://leetcode.com/problems/grid-game/")) == "tail"
-    assert slot_of(make_entry(name="2860. Happy Students")) is None
+        st.CoachState.from_dict(bad)

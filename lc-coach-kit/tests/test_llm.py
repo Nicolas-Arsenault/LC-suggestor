@@ -127,10 +127,3 @@ def test_parse_free_text_rejects_empty():
 
 
 # ---------- focus picker ----------
-
-def test_pick_focus_prompt_is_bounded_to_candidates():
-    cands = [{"slug": f"p{i}", "title": f"Problem {i}", "rating": 1650.4} for i in range(3)]
-    cli = StubCLI({"slugs": ["p1", "p2"]})
-    assert llm.pick_focus(cli, cands, "stack_monotonic", 2, "RUBRIC") == ["p1", "p2"]
-    prompt = cli.prompts[0]
-    assert "Stack / monotonic stack" in prompt and "RUBRIC" in prompt and "p2 | Problem 2 | 1650" in prompt
