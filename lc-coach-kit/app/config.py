@@ -306,6 +306,7 @@ class KnightConfig:
     start_rating: the user's contest rating on 2026-12-17, shown until a logged contest has one.
     remind_days: Today asks for a contest when the last live one is at least this old.
     checkpoint_contests: live contests after which the results are worth a review.
+    upsolve_days: an unsolved contest question should be upsolved within this many days (Today shows the deadline).
     """
 
     enabled: bool = True
@@ -313,6 +314,7 @@ class KnightConfig:
     start_rating: int = 1500
     remind_days: int = 7
     checkpoint_contests: int = 6
+    upsolve_days: int = 2        # upsolve deadline: contest date + 2 days (the prompt's "within 48 hours")
 
 
 KNIGHT = KnightConfig()

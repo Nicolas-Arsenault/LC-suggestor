@@ -75,6 +75,10 @@ class Coach:
         self.refresh_estimates()
         store.load_log(paths.log)  # fail fast on a broken log before anything else
         store.ensure_backup(paths.log, paths.backups, self.today())
+        try:
+            contests.migrate_file(paths.contests, paths.backups, self.today())   # v1 → v2, backup first
+        except store.StoreError:
+            pass   # unreadable contests file: left untouched; contest requests report it (422)
         for extra in (paths.coach_log, self.md_path):
             if extra.exists():  # the md backup keeps the coach's hand-written version
                 store.ensure_backup(extra, paths.backups, self.today())
@@ -228,6 +232,12 @@ class Coach:
                                               "subpattern": s, "label": SUBPATTERNS.get(s, "")} for p, s in pairs],
                 "menu": [{"pattern": p, "pattern_label": PATTERNS.get(p, p),
                           "subpatterns": [SUBPATTERNS[f"{p}/{n}"] for n, _ in subs]} for p, subs in TAXONOMY.items()]}
+
+    def subpattern_menu(self) -> list[dict]:
+        """Every taxonomy subpattern with its id, grouped by pattern (contest tag picker)."""
+        return [{"pattern": p, "pattern_label": PATTERNS.get(p, p),
+                 "subpatterns": [{"id": f"{p}/{n}", "label": SUBPATTERNS[f"{p}/{n}"]} for n, _ in subs]}
+                for p, subs in TAXONOMY.items()]
 
     def classify_status(self) -> dict:
         return {"classified": len(self._classes()), **self.classifier.status.to_dict()}
@@ -496,13 +506,53 @@ class Coach:
     def entries(self) -> list[dict]:
         return stats.newest_first(self._log()["entries"])
 
-    # ---------- contests (data/contests.json, Knight push) ----------
+    # ---------- contests (data/contests.json) ----------
+    def _solved_on(self, log: dict | None = None) -> dict[str, str]:
+        """slug → first solved date in lc-log.json (contests.upsolve_status)."""
+        return contests.solved_on((log or self._log())["entries"], self._slug)
+
     def contests_view(self) -> dict:
-        return contests.view(contests.load(self.paths.contests), self.today(), config_mod.KNIGHT)
+        return contests.view(contests.load(self.paths.contests), self.today(), self._solved_on(),
+                             config_mod.KNIGHT)
+
+    def _find_contest(self, logged: list[dict], contest_id: str) -> dict:
+        contest = next((c for c in logged if c["id"] == contest_id), None)
+        if contest is None:
+            raise KeyError(contest_id)
+        return contest
+
+    def patch_contest_question(self, contest_id: str, n: int, fields: dict) -> dict:
+        """Tick/untick a question as upsolved (with its date) and/or set its subpattern tags."""
+        with self.lock:
+            logged = contests.load(self.paths.contests)
+            try:
+                contests.patch_question(self._find_contest(logged, contest_id), n, fields, self.today())
+            except IndexError as exc:
+                raise KeyError(f"Q{n}") from exc
+            contests.save(self.paths.contests, logged)
+            return self.contests_view()
+
+    def suggest_contest_tags(self, url: str) -> dict:
+        """Subpattern tags for a contest question: the classification cache when it has the problem,
+        else one Claude CLI call (llm.classify_problems). Nothing is saved; the user confirms in the form.
+        Raises StoreError for a link that isn't a LeetCode problem, LLMError when the CLI fails."""
+        slug, matched = normalize_slug(str(url or ""), "", self.index)
+        if not matched:
+            raise store.StoreError("paste the question's LeetCode link")
+        cached = [s for _, s in self._classes().get(slug, []) if s]
+        if cached:
+            return {"slug": slug, "subpatterns": cached, "source": "cache"}
+        if not self.llm_available():
+            raise llm.LLMError("the Claude Code CLI isn't available: pick the subpatterns yourself")
+        hit = self.index.by_slug.get(slug) or {}
+        cat = self._catalog().get(slug) or {}
+        got = llm.classify_problems(self.cli, [{"slug": slug, "title": hit.get("title") or cat.get("title") or slug,
+                                                "difficulty": cat.get("difficulty"), "tags": cat.get("tags") or []}])
+        return {"slug": slug, "subpatterns": [x["subpattern"] for x in got.get(slug, [])], "source": "claude"}
 
     def add_contest(self, fields: dict) -> dict:
-        """Log a contest. Its linked questions are marked served (never offered as new again) and its
-        first unsolved one joins the re-solve queue for the next day. Pattern ratings don't change."""
+        """Log a contest. Its linked questions are marked served (never offered as new again) and every
+        unsolved one joins the re-solve queue for the next day."""
         with self.lock:
             logged = contests.load(self.paths.contests)
             contest = contests.build(fields, logged, self.today(), self.now_ms(), new_id(), self.index)
@@ -515,19 +565,19 @@ class Coach:
             self._write_md(log, state)
             return self.contests_view()
 
-    def rate_contest(self, contest_id: str, rating: int | None) -> dict:
-        """Set the rating after a logged contest: LeetCode may publish it after you logged the contest."""
+    def rate_contest(self, contest_id: str, rating: int | None, rating_before=contests.MISSING) -> dict:
+        """Set the rating after (and optionally before) a logged contest: LeetCode publishes it later."""
         with self.lock:
             logged = contests.load(self.paths.contests)
-            contest = next((c for c in logged if c["id"] == contest_id), None)
-            if contest is None:
-                raise KeyError(contest_id)
-            contest["rating_after"] = contests.check_rating(rating, contest["kind"])
+            contest = self._find_contest(logged, contest_id)
+            contest["rating_after"] = contests.check_rating(rating, contest["kind"], "rating after")
+            if rating_before is not contests.MISSING:
+                contest["rating_before"] = contests.check_rating(rating_before, contest["kind"], "rating before")
             contests.save(self.paths.contests, logged)
             return self.contests_view()
 
     def delete_contest(self, contest_id: str) -> dict:
-        """Remove a contest and its queued question. Its questions stay marked served: you've seen them."""
+        """Remove a contest and its queued questions. Its questions stay marked served: you've seen them."""
         with self.lock:
             logged = contests.load(self.paths.contests)
             kept = [c for c in logged if c["id"] != contest_id]
