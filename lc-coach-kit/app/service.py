@@ -431,6 +431,7 @@ class Coach(MockMixin):
         return {
             "band": state.band,
             "band_message": ev.band.message,
+            "band_headline": ev.band.headline,
             "band_action": ev.band.action,
             "goal": {"band": [GOAL.target_low, GOAL.target_high],
                      "to_go": max(0, GOAL.target_high - state.band[1])},

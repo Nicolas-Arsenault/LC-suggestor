@@ -159,7 +159,8 @@ def q12_minutes(contest: dict) -> int | None:
 
 def summary(contests: list[dict], today: date, cfg: KnightConfig = KNIGHT) -> dict:
     """Knight progress. `rating` = after the latest live contest that has one, else cfg.start_rating.
-    Averages cover live contests only, the ones that count."""
+    Averages cover live contests only, the ones that count.
+    `history` = rating after each live contest that has one, oldest first (Today sparkline, Contest chart)."""
     newest = sorted(contests, key=lambda c: (c["date"], c["ts"]), reverse=True)
     live = [c for c in newest if c["kind"] == "live"]
     rating = next((c["rating_after"] for c in live if c["rating_after"] is not None), cfg.start_rating)
@@ -173,6 +174,8 @@ def summary(contests: list[dict], today: date, cfg: KnightConfig = KNIGHT) -> di
         "checkpoint": cfg.checkpoint_contests, "checkpoint_reached": len(live) >= cfg.checkpoint_contests,
         "avg_solved": round(statistics.mean(sum(q["solved"] for q in c["questions"]) for c in live), 1) if live else None,
         "median_q12": round(statistics.median(q12)) if q12 else None,
+        "history": [{"date": c["date"], "rating": c["rating_after"]}
+                    for c in reversed(live) if c["rating_after"] is not None],
     }
 
 

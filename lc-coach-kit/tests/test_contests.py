@@ -76,6 +76,11 @@ def test_summary():
     assert s["days_since_live"] == 1 and not s["remind"] and s["checkpoint_reached"]
     assert s["avg_solved"] == 2 and s["median_q12"] == 21
     assert ct.summary([old], TODAY, cfg)["remind"]                      # exactly 7 days
+    assert empty["history"] == []
+    # chart data: live contests with a rating, oldest first; virtual and not-yet-rated ones are left out
+    older = {**build(), "date": "2026-12-06", "rating_after": 1520}
+    assert ct.summary([new, virtual, old, older], TODAY, cfg)["history"] == [
+        {"date": "2026-12-06", "rating": 1520}, {"date": "2026-12-13", "rating": 1560}]
 
 
 def client_at(paths, when):  # noqa: F811

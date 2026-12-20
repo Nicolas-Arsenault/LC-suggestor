@@ -290,12 +290,12 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## API (`app/main.py` → `app/service.py`)
 | Method | Path | Does |
 |---|---|---|
-| GET | `/api/today` | band, decision message, focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, readiness X/5 |
+| GET | `/api/today` | band, decision message (`band_message`) and its short form (`band_headline`), focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, readiness X/5, `knight` (contest summary incl. `history`) |
 | GET | `/api/progress` | pattern ratings (`rating`, `attempts`, `fail_rate`, `state`, `priority`; weakest first), `bar`, `focus`, buckets (live and history), trailing rate, histories, recent 10, queue |
 | GET / POST | `/api/batch` | current batch with per-item `done`, `done_count`, `complete` / generate a new one (`?seed=` for determinism). **409** while the current batch has unlogged problems (`?force=true` overrides; API only). |
 | GET / POST | `/api/entries` | list (newest first) / add. The server sets `id`, `ts`, and defaults (`date`=today, cap 30, …); `rating`/`url` come from zerotrac when the name resolves. |
 | PUT / DELETE | `/api/entries/{id}` | edit (editable fields only) / delete. 404 for an unknown id. |
-| GET / POST | `/api/contests` | Knight summary + contest history / log a contest |
+| GET / POST | `/api/contests` | Knight summary (incl. `history`: `[{date, rating}]` per live contest with a rating, oldest first) + contest history / log a contest |
 | PUT | `/api/contests/{id}/rating` | set the rating once LeetCode publishes it. 404 for an unknown id. |
 | DELETE | `/api/contests/{id}` | remove a contest and its queued question. 404 for an unknown id. |
 | POST | `/api/import` | merge an updated `lc-log.json` copy (de-dupe by id, incoming wins). The baseline is kept. |
@@ -310,17 +310,36 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## UI (`static/`)
 Follows ui_prompt.md: one 640px column, system font, light/dark via `prefers-color-scheme`, and color used only for
 status. Each screen has one primary action.
-- **Today:** band and decision line, focus with `rating → bar` and why it was chosen, due count, then
-  **Start today's batch**, or **Continue batch · x/N logged** while one is open.
+- **Less text (user decision 2026-12-19):** the user found the screens wordy. Each line now shows one short fact;
+  the explanation sits behind a collapsed toggle (`why(...)` in `app.js`, or `more(label, ...)` for a standalone
+  line such as the batch "notes"). Nothing was removed, only folded. The band uses `BandDecision.headline`
+  (`46% solve rate · need 50%`, `collecting data · 4/15`, `Raised to …`, `Lowered to …`); the full
+  `message` stays for the toggle, the save notice and the markdown tracker.
+- **Colour (2026-12-19):** the accent is warm orange (`#c2410c` light, `#fb923c` dark; dark buttons use dark text
+  for contrast), replacing blue. The "near" status became yellow (`#a16207` text, `#eab308` bar fill) so it never
+  reads as the accent.
+- **Today:** band and its headline, focus `rating → bar`, readiness X/5 and ≈ clean %, Knight with a sparkline
+  (2+ rated live contests), due count, then **Start today's batch**, or **Continue batch · x/N logged** while one
+  is open.
 - **Batch:** title · rating · LeetCode link. A re-solve marker is the only label. A **Log** link prefills the Log form
   (kind `redo` for re-solves); once logged, the row is struck through as "✓ logged". After saving, *Back to batch*
   returns here.
 - **Log:** the structured form, primary action **Save**. M7 adds the free-text box on top.
 - **Progress:** read-only.
-  - pattern rating chips (`label · rating`, colored by state, focus outlined), weakest for interviews first
+  - **Activity** heatmap: the last 16 weeks (Monday-first columns), 5-step accent ramp by entries a day; built
+    client-side from `/api/entries`. It makes gaps in practice visible.
+  - pattern rating **bars**: sorted by rating, coloured by state, a dashed marker at the bar, focus in bold; the axis
+    runs from 50 under the weakest (not below 1400) to 100 over the bar or the best pattern
   - weakness buckets (live, or history when there are no live entries yet)
   - trailing rate, band history, the first 10 of the queue, recent 10
   - a link to **Entries** (edit/delete)
+  - **Over time** charts, then a collapsed **Data** section (history import, topic tags)
+- **Charts (`charts.js`, inline SVG, no library; user: "not stick graphs"):** monotone cubic curves (Fritsch–Carlson,
+  so a curve never shows a peak or dip the data doesn't have). One series → soft area fill and its latest value at
+  the line's end; several series (mock rubric axes) → lines without fill. Hover: a crosshair snaps to the nearest
+  date and one tooltip lists every series. A "Table" toggle keeps the numbers readable without hovering.
+  - **Contest page:** rating after each live contest, with a dashed "Knight ~target" line; under 2 rated contests,
+    a one-line placeholder instead.
 - **Safety:** all data is inserted with `textContent`, never `innerHTML`, because notes are free text.
 - **Dates:** the log form defaults to the *local* date. `toISOString()` would give the UTC date and mis-date evening solves.
 

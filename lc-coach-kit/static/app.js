@@ -39,6 +39,17 @@ const localDate = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const pct = (x) => (x === null || x === undefined ? "—" : `${Math.round(x * 100)}%`);
 
+// One short fact per line; the explanation sits behind a collapsed "why" (ui_prompt.md, 2026-12-19).
+// children: strings or nodes (text only via textContent). Returns null when there is nothing to show.
+// more(label, ...) is the same toggle with another word, for a line that stands alone (e.g. "notes").
+function more(label, ...children) {
+  const kids = children.flat().filter((c) => c !== null && c !== undefined && c !== false && c !== "");
+  if (!kids.length) return null;
+  return h("details", { class: "why" }, h("summary", {}, label),
+    h("div", {}, kids.map((c) => (c instanceof Node ? c : h("p", {}, c)))));
+}
+const why = (...children) => more("why", ...children);
+
 // ---------- Today ----------
 async function showToday() {
   const t = await api("/api/today");
@@ -52,28 +63,27 @@ async function showToday() {
         try { await api("/api/batch", { method: "POST" }); location.hash = "#batch"; }
         catch (err) { view.append(errorBox(err)); e.target.disabled = false; }
       } }, t.batch ? "Start next batch" : "Start today's batch");
+  const goal = t.goal ? (t.goal.to_go ? `Goal ${fmtBand(t.goal.band)} · ${t.goal.to_go} to go`
+                                      : `Goal ${fmtBand(t.goal.band)} reached`) : null;
+  const exp = t.expected && t.expected.value !== null ? t.expected : null;
   render(
     h("h1", {}, "Band"),
     h("p", { class: "big" }, fmtBand(t.band)),
-    h("p", { class: "line muted" }, t.band_message,
-      t.goal ? h("br") : null,
-      t.goal ? h("span", { class: "small" }, t.goal.to_go
-        ? `Goal ${fmtBand(t.goal.band)} · ${t.goal.to_go} to go`
-        : `Goal ${fmtBand(t.goal.band)} reached`) : null),
+    h("p", { class: "line muted" }, t.band_headline || t.band_message, why(t.band_message, goal)),
     h("h1", {}, "Focus"),
     h("p", { class: "line" }, t.focus_label,
       t.focus_rating !== null ? h("span", { class: "muted" }, ` · ${t.focus_rating} → ${t.focus_bar}`) : null,
-      h("br"), h("span", { class: "muted small" }, t.focus_why)),
+      why(t.focus_why)),
     h("h1", {}, "Big-tech readiness"),
-    t.expected && t.expected.value !== null
-      ? h("p", { class: "line" }, `≈ ${t.expected.value}% of recent big-tech questions (${fmtBand(t.expected.range)}) you'd solve clean`)
-      : null,
-    h("p", { class: "line" }, `${t.readiness_met}/${t.readiness_total} criteria met`,
-      h("a", { class: "link small", href: "#progress", style: "margin-left:10px" }, "details")),
+    h("p", { class: "line" }, `${t.readiness_met}/${t.readiness_total}`,
+      exp ? h("span", { class: "muted" }, ` · ≈ ${exp.value}% clean`) : null,
+      h("a", { class: "link small", href: "#progress", style: "margin-left:10px" }, "details"),
+      why(exp ? `≈ ${exp.value}% of recent big-tech questions (${fmtBand(exp.range)}) you'd solve clean.` : null,
+        `${t.readiness_met} of ${t.readiness_total} readiness criteria met.`)),
     ...knightSection(t.knight),
     h("h1", {}, "Re-solves"),
-    h("p", { class: "line" }, t.due_count === 0 ? "Nothing due." : `${t.due_count} re-solve${t.due_count > 1 ? "s" : ""} due.`,
-      t.due_count > 2 ? h("span", { class: "muted small" }, " Each batch includes 2.") : null),
+    h("p", { class: "line" }, t.due_count === 0 ? "Nothing due" : `${t.due_count} due`,
+      t.due_count > 2 ? why("Each batch includes 2 re-solves.") : null),
     start,
     h("a", { class: "link secondary", href: "#log" }, "Log a solve"),
   );
@@ -82,15 +92,18 @@ async function showToday() {
 // Knight push (contests.py): rating vs the approximate cutoff, and a nudge when there's no recent contest.
 function knightSection(k) {
   if (!k || !k.enabled) return [];
+  // sparkline (charts.js) once 2+ live contests have a rating
+  const spark = window.LC_SPARK && k.history && k.history.length > 1 ? window.LC_SPARK(k.history, k.target) : null;
   return [
     h("h1", {}, "Knight"),
-    h("p", { class: "line" }, k.to_go ? `${k.rating} → about ${k.target}` : `${k.rating}: past the approximate cutoff (${k.target})`,
-      h("span", { class: "muted" }, ` · ${k.live_count} live contest${k.live_count === 1 ? "" : "s"} logged`),
+    h("p", { class: "line" }, k.to_go ? `${k.rating} → ~${k.target}` : `${k.rating} · past ~${k.target}`, spark,
+      h("span", { class: "muted" }, ` · ${k.live_count} live`),
       h("a", { class: "link small", href: "#contest", style: "margin-left:10px" }, "contests"),
       k.remind ? h("br") : null,
       k.remind ? h("span", { class: "muted small" }, k.days_since_live === null
-        ? "No live contest logged yet. On contest days, the contest replaces the batch."
-        : `Last live contest: ${k.days_since_live} days ago. On contest days, the contest replaces the batch.`) : null),
+        ? "No live contest yet" : `Last live: ${k.days_since_live} days ago`) : null,
+      why("Knight is the top 25% of contest ratings, so the cutoff moves.",
+        "On contest days, the contest replaces the batch.")),
   ];
 }
 
@@ -121,8 +134,7 @@ async function showBatch() {
     h("h1", {}, `Batch · ${b.date} · ${b.done_count}/${b.items.length} logged`),
     list,
     b.complete ? h("p", { class: "notice" }, "All logged. ", h("a", { class: "link", href: "#today" }, "Start the next batch")) : null,
-    ...(b.notes || []).map((n) => h("p", { class: "notice small muted" }, n)),
-    h("p", { class: "small muted" }, b.reminder || ""),
+    more("notes", ...(b.notes || []), b.reminder || null),
   );
 }
 
@@ -240,21 +252,21 @@ async function showLog() {
   };
   const showForm = (values, banner) =>
     render(title, banner || null, entryForm(values, save, { requireMinutes: true }),
-      h("p", { class: "small muted" }, "Check the fields, then save."));
+    );
 
   // A finished mock prefills every field from its report: straight to the form (a free-text
   // parse would overwrite its topics, incl. "Mock", which readiness criterion 5 counts).
   if (prefill.direct) {
     delete prefill.direct;
-    return showForm(prefill, h("p", { class: "notice small muted" }, "Filled from your mock report."));
+    return showForm(prefill, h("p", { class: "small muted" }, "Filled from your mock report"));
   }
   const { available } = await api("/api/llm").catch(() => ({ available: false }));
-  if (!available) return showForm(prefill, h("p", { class: "notice small muted" },
-    "Claude Code CLI not found — using the form."));
+  if (!available) return showForm(prefill, h("p", { class: "small muted" }, "Manual form",
+    why("The Claude Code CLI wasn't found, so the free-text box is off.")));
 
   // Primary: free text → CLI parses → pre-filled form to confirm (ui_prompt.md screen 3).
   const text = h("textarea", { placeholder:
-    "Describe how it went — e.g. \"solved median-K, missed that the median minimizes the shifts, ~30 min, 0 wrong\"" });
+    "How did it go?" });
   const status = h("p", { class: "thinking" });
   const go = h("button", { class: "primary", onclick: async () => {
     go.disabled = true; status.textContent = "thinking…";
@@ -271,7 +283,7 @@ async function showLog() {
 }
 
 // ---------- Progress (read-only) ----------
-const BUCKET_COLORS = { reading: "var(--amber)", execution: "var(--red)", complexity: "var(--accent)",
+const BUCKET_COLORS = { reading: "var(--amber)", execution: "var(--red)", complexity: "var(--s5)",
                         recognition: "var(--green)", untagged: "var(--grey)" };
 function bucketBar(buckets) {
   const entries = Object.entries(buckets);
@@ -293,21 +305,22 @@ async function showProgress() {
         h("span", { class: c.met ? "ok" : "" }, `${c.met ? "✓" : "○"} ${c.label}`),
         h("span", { class: "muted", title: `target: ${c.target}` }, c.value))))),
     h("section", {},
-      h("h1", {}, `Pattern ratings (bar ${p.bar})`),
-      h("p", { class: "muted small" }, "Weakest for interviews first. Green = passing · amber = within 100 · red = below · grey = fewer than 5 attempts."),
-      h("p", { class: "muted small" }, p.heat.available
-        ? `Weighted by what big tech asked recently: ${p.heat.problems} problems, data from ${p.heat.fetched}.`
-        : "Weighted by built-in topic frequencies (big-tech data not downloaded yet: it refreshes on ./run.sh)."),
-      h("p", { class: "muted small" }, p.ratings.estimated
-        ? `${p.ratings.rated} contest-rated problems + ${p.ratings.estimated} big-tech problems with an estimated rating (~), ${p.ratings.refined} refined by Claude, accurate to about ±${p.ratings.accuracy} (${p.ratings.accuracy_note})${p.ratings.refining.running ? ` · refining ${p.ratings.refining.done}/${p.ratings.refining.total}…` : ""}${p.ratings.refining.stopped_reason ? ` · ${p.ratings.refining.stopped_reason}` : ""}.`
-        : `${p.ratings.rated} contest-rated problems (unrated classics need the LeetCode problem list: it downloads on ./run.sh).`),
-      h("div", { class: "chips" }, p.patterns.map((x) =>
-        h("span", { class: `chip ${x.state}${x.pattern === p.focus ? " focus" : ""}`,
-                    title: `${x.attempts} attempts · fail ${pct(x.fail_rate)} · ${x.state}` },
-          `${x.label} · ${x.rating}`)))),
+      h("h1", {}, `Pattern ratings (bar ${p.bar})`,
+        why("Sorted by rating; the dashed line is the bar. Green = passing · yellow = within 100 · red = below · grey = fewer than 5 attempts. Bold = current focus.",
+          p.heat.available
+            ? `Weighted by what big tech asked recently: ${p.heat.problems} problems, data from ${p.heat.fetched}.`
+            : "Weighted by built-in topic frequencies (big-tech data not downloaded yet: it refreshes on ./run.sh).",
+          p.ratings.estimated
+            ? `${p.ratings.rated} contest-rated problems + ${p.ratings.estimated} big-tech problems with an estimated rating (~), ${p.ratings.refined} refined by Claude, accurate to about ±${p.ratings.accuracy} (${p.ratings.accuracy_note})${p.ratings.refining.running ? ` · refining ${p.ratings.refining.done}/${p.ratings.refining.total}…` : ""}${p.ratings.refining.stopped_reason ? ` · ${p.ratings.refining.stopped_reason}` : ""}.`
+            : `${p.ratings.rated} contest-rated problems (unrated classics need the LeetCode problem list: it downloads on ./run.sh).`)),
+      window.LC_PATTERN_BARS ? window.LC_PATTERN_BARS(p.patterns, p.bar, p.focus)
+        : h("div", { class: "chips" }, p.patterns.map((x) =>
+            h("span", { class: `chip ${x.state}${x.pattern === p.focus ? " focus" : ""}`,
+                        title: `${x.attempts} attempts · fail ${pct(x.fail_rate)} · ${x.state}` },
+              `${x.label} · ${x.rating}`)))),
     h("section", {},
-      h("h1", {}, "Subpattern coverage"),
-      h("p", { class: "muted small" }, "A pattern passes only once its key (⭐) subpatterns have a clean, on-time cold solve in the last 45 days. Key = the variants big tech asks most."),
+      h("h1", {}, "Subpattern coverage",
+        why("A pattern passes only once its key (⭐) subpatterns have a clean, on-time cold solve in the last 45 days. Key = the variants big tech asks most.")),
       p.patterns.filter((x) => x.subs && x.subs.length).map((x) => {
         const key = x.subs.filter((s) => s.key);
         const done = key.filter((s) => s.covered).length;
@@ -339,8 +352,8 @@ async function showProgress() {
           h("span", { class: e.solved && !e.wrong && !e.hint && !e.reason ? "ok" : "bad" },
             `${e.date} · ${e.solved ? (e.reason || (e.wrong ? `${e.wrong} wrong` : "clean")) : `miss${e.reason ? " · " + e.reason : ""}`}`)))),
       h("a", { class: "link secondary", href: "#entries" }, "Edit entries")),
-    importSection(p.imported),
-    tagSection(),
+    h("details", { class: "data" }, h("summary", {}, "Data: import history · topic tags"),
+      importSection(p.imported), tagSection()),
   );
 }
 
@@ -374,9 +387,8 @@ function importSection(info) {
   return h("section", {},
     h("h1", {}, "Import LeetCode history"),
     h("p", { class: "muted small" },
-      "Adds every problem you've solved on LeetCode as light evidence: it gives untested patterns a starting rating and shows what you've seen before. It never counts as an attempt, coverage or toward the bar."),
-    h("p", { class: "muted small" },
       "On leetcode.com (logged in): DevTools → Application → Cookies → https://leetcode.com → copy LEETCODE_SESSION and csrftoken. These are your login: they're used for this import only, sent only to leetcode.com, and never saved."),
+    why("Adds every problem you've solved on LeetCode as light evidence: it gives untested patterns a starting rating and shows what you've seen before. It never counts as an attempt, coverage or toward the bar."),
     h("div", { class: "row" }, session, csrf, btn),
     line);
 }
@@ -478,7 +490,7 @@ function contestForm() {
     qs.map((q) => q.node),
     status,
     h("button", { class: "primary", type: "submit" }, "Save contest"),
-    h("p", { class: "small muted" }, "The first question you didn't solve comes back as a re-solve the next day."));
+    h("p", { class: "small muted" }, "First unsolved question returns tomorrow"));
   return form;
 }
 
@@ -490,10 +502,11 @@ async function showContest() {
     h("section", {},
       h("h1", {}, "Contest rating"),
       h("p", { class: "big" }, s.rating),
-      h("p", { class: "line muted" }, `Knight is about ${s.target} (top 25%, so the cutoff moves)`,
+      h("p", { class: "line muted" }, `Knight ≈ ${s.target}`, why("Knight is the top 25% of contest ratings, so the cutoff moves."),
         stats ? h("br") : null, stats ? h("span", { class: "small" }, stats) : null),
+      window.LC_RATING_CHART ? window.LC_RATING_CHART(s.history || [], s.target) : null,
       s.checkpoint_reached ? h("p", { class: "notice" },
-        `${s.live_count} live contests logged: time to review whether speed on Q1+Q2 or solving Q3 is holding you back.`) : null),
+        `${s.live_count} live contests: review Q1+Q2 speed vs Q3.`) : null),
     h("section", {}, h("h1", {}, "Log a contest"), contestForm()),
     h("section", {},
       h("h1", {}, `History (${contests.length})`),
