@@ -19,6 +19,8 @@ until it passes; a passing pattern that decays becomes a candidate again.
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 
@@ -113,6 +115,54 @@ FREQ_CAP = 20.0  # % — Arrays & hashing (53%) is a catch-all tag on half of al
 
 
 Freq = dict[str, float]  # pattern → asked frequency in %
+
+
+NEW_KINDS = frozenset({"core", "stretch"})
+
+
+def fit_solve_offset(samples: list[tuple[float, float, bool]], cfg: SkillConfig = SKILL) -> tuple[float, int]:
+    """δ for P(solve) = E(S + δ, R), fitted to the user's own results (user decision 2026-12-19).
+
+    samples: (S = pattern rating in effect, R = problem rating, solved?) for rated NEW problems.
+    Returns (δ, n). Penalized maximum likelihood: solve_delta_prior_n pseudo-attempts at R = S whose
+    soft outcome is E(δ0, 0), so the prior alone peaks at δ0 and real data pulls away from it as n grows.
+    Grid search (1-point steps) over solve_delta_bounds: the likelihood is concave in δ, so the grid
+    maximum is the optimum to within a point. No samples → (δ0, 0).
+    """
+    d0, k = cfg.solve_delta_prior, cfg.solve_delta_prior_n
+    lo, hi = cfg.solve_delta_bounds
+    p0 = expected(d0, 0.0)
+
+    def ll(d: float) -> float:
+        tot = 0.0
+        for s, r, solved in samples:
+            p = min(max(expected(s + d, r), 1e-9), 1 - 1e-9)
+            tot += math.log(p if solved else 1 - p)
+        q = min(max(expected(d, 0.0), 1e-9), 1 - 1e-9)
+        return tot + k * (p0 * math.log(q) + (1 - p0) * math.log(1 - q))
+
+    if not samples:
+        return d0, 0
+    best = max((lo + i for i in range(int(hi - lo) + 1)), key=ll)
+    return float(best), len(samples)
+
+
+def solve_samples(entries: list[dict], baseline_ts: int, ratings: dict[str, float],
+                  rating_of: Callable[[dict], float | None],
+                  patterns_of: Callable[[dict], list[str]]) -> list[tuple[float, float, bool]]:
+    """(S, R, solved) for live rated NEW problems (core/stretch since the baseline).
+    S = the weakest of the entry's rated patterns (the skill that limits the solve).
+    Limitation: S is today's rating, not the one at the time of the attempt (in-sample fit)."""
+    out = []
+    for e in entries:
+        if e["ts"] < baseline_ts or e.get("kind") not in NEW_KINDS:
+            continue
+        r = rating_of(e)
+        rs = [ratings[p] for p in patterns_of(e) if p in ratings]
+        if r is None or not rs:
+            continue
+        out.append((min(rs), float(r), bool(e.get("solved"))))
+    return out
 
 
 def interview_weight(pattern: str, freq: Freq | None = None) -> float:

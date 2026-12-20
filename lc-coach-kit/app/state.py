@@ -36,6 +36,12 @@ class CoachState:
     focus_history: list[dict] = field(default_factory=list)  # [{ts, focus, why}]
     served: dict[str, str] = field(default_factory=dict)     # slug → focus|tail|contest|resolve
     last_batch: dict = field(default_factory=dict)            # legacy: batches now live in current_batch.json
+    # Source of each served NEW problem + the date served (BatchConfig.source_mix quota, 2026-12-19):
+    # slug → [big_tech | contest | report, "YYYY-MM-DD"]
+    served_src: dict[str, list] = field(default_factory=dict)
+    # Re-solves set aside by queue triage (queue.archive): slug → {"date", "reason", "pattern"}.
+    # Kept, never served as new; an item returns when its pattern becomes the focus.
+    archived: dict[str, dict] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)

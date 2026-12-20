@@ -4,8 +4,11 @@ tail → due re-solves → no repeats → output WITHOUT topic labels (cold).
 Pure: everything (state, entries, ratings, tags, rng, focus rating) is passed in; the API layer
 persists the returned `served` slots into CoachState so readiness can tell mixed-tail attempts apart.
 
-Difficulty: focus slots sit at the focus pattern's OWN rating window (skill.py), the mixed tail
-in the band (the probe at its very top).
+Difficulty (2026-12-19): every pick aims at a predicted 50% solve chance, P(solve) = E(S + δ, R) with
+δ fitted to the user's results (skill.fit_solve_offset) and S the focus rating (focus slots) or the
+problem's own pattern rating (others). Sources: a rolling 50/25/25 mix of big-tech-list, contest and
+interview-report problems (BatchConfig.source_mix). The previous window + edge-bias picker survives as
+targeting="edge" for the simulator only.
 
 Pattern knowledge: zerotrac has no tags. If `tags` (data/tags_cache.json: slug → LeetCode topic
 tag slugs, milestone 9) knows a problem, it's used to (a) find focus problems, (b) DROP exotic
@@ -17,7 +20,9 @@ problems in the focus window and the batch reports `focus_tagged < focus_slots` 
 
 from __future__ import annotations
 
+import math
 import random
+from datetime import date
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
@@ -26,6 +31,7 @@ from .config import BATCH, HEAT, SKILL, BatchConfig, HeatConfig, SkillConfig
 from .heat import EMPTY as NO_HEAT, Heat
 from .patterns import PATTERN_FREQUENCY, RatingsIndex, normalize_slug
 from .queue import QueueItem
+from .skill import expected
 from .state import CoachState
 
 if TYPE_CHECKING:
@@ -99,6 +105,7 @@ class Batch:
     focus_tagged: int                      # focus slots confirmed by tags or the picker
     notes: list[str] = field(default_factory=list)
     reminder: str = REPORT_REMINDER
+    sources: dict[str, str] = field(default_factory=dict)   # slug → big_tech | contest | report (new problems)
 
 
 Classes = dict[str, list[tuple[str, str | None]]]  # slug → [(pattern, subpattern)] (classify.py)
@@ -143,6 +150,24 @@ def _window(cands: list[dict], lo: int, hi: int) -> list[dict]:
     return [c for c in cands if lo <= c["rating"] <= hi]
 
 
+SOURCES = ("big_tech", "contest", "report")
+
+
+def target_rating(skill: float, delta: float, p: float) -> float:
+    """Rating R* at which P(solve) = E(skill + delta, R*) equals p (0 < p < 1)."""
+    return skill + delta + 400.0 * math.log10(1.0 / p - 1.0)
+
+
+def source_of(item: dict, heat: Heat, report_slugs: set[str]) -> str:
+    """Where a problem comes from (BatchConfig.source_mix): a real interview report wins, then the
+    big-tech lists (estimated ratings only exist for big-tech problems), else a contest problem."""
+    if item["slug"] in report_slugs:
+        return "report"
+    if heat.heat.get(item["slug"], 0) > 0 or item.get("estimated"):
+        return "big_tech"
+    return "contest"
+
+
 def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                    due: list[QueueItem], rng: random.Random, tags: Tags | None = None,
                    coach: dict | None = None, focus_picker: FocusPicker | None = None,
@@ -151,39 +176,42 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                    premium: set[str] | None = None, classes: Classes | None = None,
                    focus_subs: list[str] | None = None, maintenance: list[str] | None = None,
                    focus_fallback: list[str] | None = None, weakness: "Weakness | None" = None,
+                   ratings: dict[str, float] | None = None, solve_delta: float | None = None,
+                   report_slugs: set[str] | None = None, recent_sources: dict[str, int] | None = None,
                    cfg: BatchConfig = BATCH, kcfg: SkillConfig = SKILL, hcfg: HeatConfig = HEAT) -> Batch:
     """Compose one batch. Raises nothing for thin data: it returns fewer items plus a note.
 
-    - Focus slots come from [focus_rating, focus_rating + focus_window] — the focus pattern's own
-      level (skill.py), which may sit below the band. None → the band's low edge.
-    - Tail slots stay in the band. The single probe (top of the band) is a tail slot: it checks
-      band readiness across patterns. Tail weight = 1 + asked-topic frequency, ×2 when a tagged
-      pattern is in `unsettled` (not passing / too few attempts), to re-test decayed or unknown ones.
+    Slots (unchanged by the 2026-12-19 targeting change): focus slots drill the focus pattern
+    (subpattern targets first, then the CLI picker for untagged problems, then the `focus_fallback`
+    patterns, then anything); contest slots; a weakness slot; a maintenance slot; probes; the tail.
 
-    Estimated ratings (estimate.py) are in `index` flagged "estimated" and are served like rated
-    ones. `premium` = premium-only slugs, skipped unless BatchConfig.serve_premium.
+    Difficulty, cfg.targeting == "solve" (default): every pick is weighted by
+    big-tech boost × exp(−((R − R*)/sigma)²) with R* = target_rating(S, δ, target_solve):
+    - S = `focus_rating` for focus slots; for other slots the candidate's OWN pattern rating
+      (weakest of its patterns in `ratings`), the band midpoint when its pattern is unknown;
+    - δ = `solve_delta` (skill.fit_solve_offset), SkillConfig.solve_delta_prior when None.
+    The weakness slot keeps its own window (coverage.weakness_target: easier on purpose) and is
+    weighted the same way inside it. Contest slots and probes keep their band-top windows.
+    cfg.targeting == "edge": the previous behaviour (windows + edge bias), for the simulator only.
 
-    Subpatterns (coverage.py): focus slot i aims at focus_subs[i] (uncovered key subpatterns first),
-    falling back to any focus-pattern problem. Slots the focus pattern can't fill go to the
-    `focus_fallback` patterns (next-best by gain) in the band, and only then to random problems. `maintenance` (passing patterns untouched for a while):
-    the first one gets one tail slot (a problem of that pattern in the band). `weakness`
-    (coverage.weakness_target: a recent miss/struggle) gets one tail slot from the same subpattern in
-    its own rating window; nothing fits → the slot stays a normal tail slot.
+    Sources (cfg.source_mix, user decision 2026-12-19): each non-contest pick comes from the most
+    under-quota source (counts = `recent_sources` over the last source_days + this batch); a source
+    with no candidate falls through to the next. Contest slots count as "contest".
 
-    Big-tech heat (heat.py, optional): every focus and tail draw is weighted × heat.boost(slug), so
-    at the same rating a problem big tech asked often and recently is preferred. The dataset's
-    topics fill in tags for problems missing from the tag cache (the cache wins). `freq` (pattern →
-    asked %, heat.effective_frequency) replaces the static PATTERN_FREQUENCY in the tail weight.
-
-    Contest slots (cfg.contest_slots, Knight push): drawn evenly (no heat) from problems with a real
-    contest rating in [band high - contest_width, band high]. Nothing fits → the slot joins the tail.
+    Other inputs: `unsettled` (edge mode tail weight), `freq` (asked-topic frequency, edge mode),
+    `premium` (skipped unless cfg.serve_premium), `report_slugs` (problems asked in interview
+    reports), `heat` (big-tech boost; the dataset's topics fill in missing tags).
 
     Order of the returned items: due re-solves first (in the order given), then new problems in a
-    shuffled order (so focus vs tail position doesn't leak which is which).
+    shuffled order (so slot position doesn't leak which is which).
     """
     heat = heat or NO_HEAT
     tags = {**heat.topics, **(tags or {})}
     freq = PATTERN_FREQUENCY if freq is None else freq
+    solve_mode = cfg.targeting == "solve"
+    ratings = ratings or {}
+    delta = kcfg.solve_delta_prior if solve_delta is None else solve_delta
+    report_slugs = report_slugs or set()
 
     def hot(c: dict) -> float:
         return heat.boost(c["slug"], hcfg)
@@ -191,6 +219,7 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     notes: list[str] = []
     excluded = excluded_slugs(entries, state, coach, index)
     low, high = state.band
+    mid = (low + high) / 2
     unsettled = unsettled or set()
     f_lo = round(focus_rating) if focus_rating is not None else low
     f_hi = f_lo + kcfg.focus_window
@@ -200,12 +229,38 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
             if x["slug"] not in excluded and x["slug"] not in skip_premium
             and is_interview_class(x["slug"], x["title"], tags)]
     band_pool = [x for x in pool if low <= x["rating"] <= high]
-    focus_pool = [x for x in pool if f_lo <= x["rating"] <= f_hi]
+    focus_pool = pool if solve_mode else [x for x in pool if f_lo <= x["rating"] <= f_hi]
+    tail_pool = pool if solve_mode else band_pool
 
     n_focus = round((cfg.size - cfg.contest_slots) * cfg.focus_share)
     n_tail = cfg.size - cfg.contest_slots - n_focus
     taken: set[str] = set()
     chosen: list[tuple[dict, str]] = []  # (problem, slot)
+
+    # --- source quota bookkeeping ---
+    mix = dict(cfg.source_mix) if solve_mode else {}
+    counts = {k: (recent_sources or {}).get(k, 0) for k in SOURCES}
+
+    def src(c: dict) -> str:
+        return source_of(c, heat, report_slugs)
+
+    def source_order() -> list[str | None]:
+        if not mix:
+            return [None]
+        total = sum(counts.values()) + 1
+        return sorted(mix, key=lambda k: (-(mix[k] * total - counts[k]), k))
+
+    def own_skill(c: dict) -> float:
+        rs = [ratings[p] for p in (patterns_of(c["slug"], tags, classes) or ()) if p in ratings]
+        return min(rs) if rs else mid
+
+    def aim(c: dict, skill: float) -> float:
+        return math.exp(-(((c["rating"] - target_rating(skill, delta, cfg.target_solve)) / cfg.sigma) ** 2))
+
+    def take(pick: dict, slot: str) -> None:
+        taken.add(pick["slug"])
+        chosen.append((pick, slot))
+        counts[src(pick)] = counts.get(src(pick), 0) + 1
 
     def draw(cands: list[dict], k: int, slot: str, weight=None) -> int:
         got = 0
@@ -213,22 +268,44 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
         while got < k and avail:
             pick = rng.choices(avail, weights=[weight(c) for c in avail])[0] if weight else rng.choice(avail)
             avail.remove(pick)
-            taken.add(pick["slug"])
-            chosen.append((pick, slot))
+            take(pick, slot)
             got += 1
         return got
 
+    def aimed(cands: list[dict], k: int, slot: str, skill_of) -> int:
+        """Solve mode: k picks weighted by big-tech boost × aim, from the most under-quota source
+        that has a candidate within 3 sigma of its target."""
+        got = 0
+        for _ in range(k):
+            for source in source_order():
+                avail = [c for c in cands if c["slug"] not in taken and (source is None or src(c) == source)]
+                ws = [(c, hot(c) * aim(c, skill_of(c))) for c in avail]
+                ws = [(c, w) for c, w in ws if w > 1.2e-4]          # within ~3 sigma of R*
+                if ws:
+                    take(rng.choices([c for c, _ in ws], weights=[w for _, w in ws])[0], slot)
+                    got += 1
+                    break
+            else:
+                break
+        return got
+
     def edge_first(cands: list[dict], lo: int, hi: int, k: int, slot: str, weight=None) -> int:
-        """Draw k: each pick comes from the edge window with prob edge_bias, else full range."""
+        """Edge mode: draw k, each from the edge window with prob edge_bias, else the full range."""
         got = 0
         for _ in range(k):
             edge = _window(cands, hi - cfg.edge_width, hi)
-            src = edge if (edge and rng.random() < cfg.edge_bias) else cands
-            if draw(src, 1, slot, weight) == 0 and draw(cands, 1, slot, weight) == 0:
+            src_ = edge if (edge and rng.random() < cfg.edge_bias) else cands
+            if draw(src_, 1, slot, weight) == 0 and draw(cands, 1, slot, weight) == 0:
                 break
             got += 1
         return got
 
+    def pick(cands: list[dict], lo: int, hi: int, k: int, slot: str, skill_of, edge_weight=None) -> int:
+        if solve_mode:
+            return aimed(cands, k, slot, skill_of)
+        return edge_first(cands, lo, hi, k, slot, edge_weight)
+
+    focus_skill = (lambda c: float(f_lo))
     # --- focus slots: at the focus pattern's own level ---
     focus = state.focus
     tagged_focus = [c for c in focus_pool if focus in (patterns_of(c["slug"], tags, classes) or set())]
@@ -236,12 +313,14 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     k = 0
     for target in (focus_subs or [])[:n_focus]:
         in_sub = [c for c in tagged_focus if any(s == target for _, s in (classes or {}).get(c["slug"], []))]
-        k += edge_first(in_sub, f_lo, f_hi, 1, "focus", hot)
-    k += edge_first(tagged_focus, f_lo, f_hi, remaining - k, "focus", hot)
+        k += pick(in_sub, f_lo, f_hi, 1, "focus", focus_skill, hot)
+    k += pick(tagged_focus, f_lo, f_hi, remaining - k, "focus", focus_skill, hot)
     focus_tagged = k
     remaining -= k
     if remaining and focus_picker:
         unknown = [c for c in focus_pool if patterns_of(c["slug"], tags, classes) is None and c["slug"] not in taken]
+        if solve_mode:   # the CLI chooses among problems near the focus target
+            unknown = [c for c in unknown if aim(c, f_lo) > 0.1]
         sample = rng.sample(unknown, min(len(unknown), 40))
         try:
             picked = [s for s in focus_picker(sample, focus, remaining) if s in {c["slug"] for c in sample}]
@@ -249,23 +328,22 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
             picked = []
             notes.append(f"focus picker unavailable: {exc}")
         for s in picked[:remaining]:
-            c = index.by_slug[s]
-            taken.add(s)
-            chosen.append((c, "focus"))
+            take(index.by_slug[s], "focus")
         focus_tagged += min(len(picked), remaining)
         remaining -= min(len(picked), remaining)
     # not enough focus-pattern problems: the next-best patterns (by gain) before anything random
     for p2 in focus_fallback or []:
         if not remaining:
             break
-        cands = [c for c in band_pool if p2 in (patterns_of(c["slug"], tags, classes) or set())]
-        remaining -= edge_first(cands, low, high, remaining, "focus", hot)
+        cands = [c for c in tail_pool if p2 in (patterns_of(c["slug"], tags, classes) or set())]
+        p2_skill = (lambda c, p2=p2: ratings.get(p2, mid))
+        remaining -= pick(cands, low, high, remaining, "focus", p2_skill, hot)
     if remaining:
-        remaining -= edge_first(focus_pool, f_lo, f_hi, remaining, "focus", hot)
-        notes.append(f"not enough problems tagged with the focus pattern in {f_lo}–{f_hi}: some focus "
+        remaining -= pick(focus_pool, f_lo, f_hi, remaining, "focus", focus_skill, hot)
+        notes.append(f"not enough problems tagged with the focus pattern near its level: some focus "
                      f"slots are untagged picks (some patterns, like intervals, have no LeetCode tag)")
 
-    # --- mixed tail: in the band, weighted toward asked-topic frequency and unsettled patterns ---
+    # --- mixed tail (edge mode weight: asked-topic frequency, ×2 unsettled) ---
     def tail_weight(c: dict) -> float:
         pats = patterns_of(c["slug"], tags, classes)
         if not pats:
@@ -280,7 +358,10 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
                  if high - cfg.contest_width <= x["rating"] <= high and not x.get("estimated")
                  and x["slug"] not in excluded and x["slug"] not in skip_premium
                  and is_interview_class(x["slug"], x["title"], tags, cfg.contest_allow_tags)]
+        before = dict(counts)
         short = cfg.contest_slots - draw(cands, cfg.contest_slots, "contest")
+        counts.clear(); counts.update(before)            # contest slots count as "contest", whatever the list
+        counts["contest"] = counts.get("contest", 0) + cfg.contest_slots - short
         if short:
             tail_k += short
             notes.append(f"no contest problem left in {high - cfg.contest_width}–{high}: used a mixed one instead")
@@ -288,7 +369,9 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     if weakness and tail_k:
         cands = [c for c in pool if weakness.lo <= c["rating"] <= weakness.hi
                  and any(s == weakness.sub for _, s in (classes or {}).get(c["slug"], []))]
-        if draw(cands, 1, "tail", hot):
+        got = (aimed(cands, 1, "tail", own_skill) or draw(cands, 1, "tail", hot)) if solve_mode \
+            else draw(cands, 1, "tail", hot)
+        if got:
             tail_k -= 1
             notes.append("includes one problem aimed at a recent weak spot" +
                          (" — keep every solve within the interview time (20 min, 30 from 1800)"
@@ -296,16 +379,25 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     # maintenance slot: a passing pattern you haven't touched lately (keeps coverage from expiring)
     if maintenance and tail_k:
         p0 = maintenance[0]
-        cands = [c for c in band_pool if p0 in (patterns_of(c["slug"], tags, classes) or set())]
-        if edge_first(cands, low, high, 1, "tail", hot):
+        cands = [c for c in tail_pool if p0 in (patterns_of(c["slug"], tags, classes) or set())]
+        if pick(cands, low, high, 1, "tail", own_skill, hot):
             tail_k -= 1
             notes.append(f"includes one maintenance problem for a pattern you haven't practised lately")
     # probe slot(s): very top of the band — a cross-pattern readiness check
     tail_k -= draw(_window(band_pool, high - cfg.probe_width, high), min(cfg.probes, tail_k), "tail", tail_weight)
-    edge_first(band_pool, low, high, tail_k, "tail", tail_weight)
+    pick(tail_pool, low, high, tail_k, "tail", own_skill, tail_weight)
 
     if len(chosen) < cfg.size:
         notes.append(f"only {len(chosen)} new problems available (band {low}–{high}, focus {f_lo}–{f_hi})")
+    if solve_mode:
+        fresh = [c for c, slot in chosen if slot != "contest"]
+        if fresh:
+            p_avg = sum(expected((focus_rating if slot == "focus" and focus_rating is not None else own_skill(c))
+                                 + delta, c["rating"]) for c, slot in chosen if slot != "contest") / len(fresh)
+            notes.append(f"predicted chance to solve each new problem ≈ {round(p_avg * 100)}% "
+                         f"(target {round(cfg.target_solve * 100)}%; contest problem harder on purpose)")
+        if mix:
+            notes.append("this week: " + " · ".join(f"{counts.get(k, 0)} {LABELS[k]}" for k in SOURCES))
 
     rng.shuffle(chosen)
     items = [BatchItem(i.slug, i.name, i.rating, i.url, resolve=True) for i in due[: cfg.max_resolves]]
@@ -314,10 +406,14 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
               for c, _ in chosen]
     served = {i.slug: "resolve" for i in items if i.resolve}
     served.update({c["slug"]: slot for c, slot in chosen})
-    return Batch(items, served, focus, n_focus, focus_tagged, notes)
+    return Batch(items, served, focus, n_focus, focus_tagged, notes,
+                 sources={c["slug"]: ("contest" if slot == "contest" else src(c)) for c, slot in chosen})
 
 
-def record_served(state: CoachState, batch: Batch) -> CoachState:
+LABELS = {"big_tech": "big-tech", "contest": "contest", "report": "interview-report"}
+
+
+def record_served(state: CoachState, batch: Batch, today: date | None = None) -> CoachState:
     """Merge a batch's slots into state.served WITHOUT overwriting existing slots.
 
     A problem first served in the tail keeps "tail" even when it later returns as a re-solve —
@@ -326,4 +422,15 @@ def record_served(state: CoachState, batch: Batch) -> CoachState:
     """
     for slug, slot in batch.served.items():
         state.served.setdefault(slug, slot)
+    for slug, source in batch.sources.items():
+        state.served_src.setdefault(slug, [source, today.isoformat() if today else ""])
     return state
+
+
+def recent_sources(state: CoachState, today: date, days: int) -> dict[str, int]:
+    """Count of new problems per source served in the last `days` days (source quota window)."""
+    out = {k: 0 for k in SOURCES}
+    for source, served in state.served_src.values():
+        if served and (today - date.fromisoformat(served)).days < days:
+            out[source] = out.get(source, 0) + 1
+    return out

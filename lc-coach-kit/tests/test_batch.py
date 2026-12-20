@@ -26,11 +26,13 @@ def st(**kw):
 
 
 def gen(state=None, entries=(), due=(), tags=None, coach=None, picker=None, seed=1, idx=IDX,
-        focus_rating=1650, unsettled=None, **cfg):
+        focus_rating=1650, unsettled=None, heat=None, ratings=None, solve_delta=None, report_slugs=None,
+        recent_sources=None, **cfg):
     """Default focus_rating 1650 → focus window 1650–1750 (the band's upper part)."""
     return b.generate_batch(state or st(), list(entries), idx, list(due), random.Random(seed),
                             tags=tags, coach=coach, focus_picker=picker,
-                            focus_rating=focus_rating, unsettled=unsettled,
+                            focus_rating=focus_rating, unsettled=unsettled, heat=heat, ratings=ratings,
+                            solve_delta=solve_delta, report_slugs=report_slugs, recent_sources=recent_sources,
                             cfg=b.BatchConfig(**cfg) if cfg else b.BATCH)
 
 
@@ -50,9 +52,9 @@ def test_shape_and_split():
     assert slots.count("focus") == 4 and slots.count("tail") == 2   # ~70/30
 
 
-def test_all_new_problems_in_band():
+def test_all_new_problems_in_band():   # edge mode (legacy, kept for the simulator)
     for seed in range(20):
-        for i in new_items(gen(seed=seed)):
+        for i in new_items(gen(seed=seed, targeting="edge")):
             assert 1600 <= i.rating <= 1750
 
 
@@ -62,7 +64,7 @@ def test_probe_slot_at_top_of_band():
 
 
 def test_edge_bias():
-    ratings = [i.rating for s in range(50) for i in new_items(gen(seed=s))]
+    ratings = [i.rating for s in range(50) for i in new_items(gen(seed=s, targeting="edge"))]
     edge = sum(r >= 1680 for r in ratings) / len(ratings)
     assert edge > 0.6  # edge window is ~47% of the band; bias pushes well above that
 
@@ -105,7 +107,7 @@ def test_focus_uses_tags_when_available():
     out = gen(tags=tags)
     focus = [s for s, slot in out.served.items() if slot == "focus"]
     assert len(focus) == 4 and all("greedy" in tags[s] for s in focus)
-    assert out.focus_tagged == 4 and not out.notes
+    assert out.focus_tagged == 4 and not any("untagged" in n for n in out.notes)
 
 
 def test_untagged_focus_fallback_is_reported():
@@ -135,7 +137,7 @@ def test_picker_failure_degrades_gracefully():
 
 
 def test_focus_slots_sit_at_the_focus_patterns_own_level():
-    out = gen(focus_rating=1520, tags={})          # weak pattern: below the band
+    out = gen(focus_rating=1520, tags={}, targeting="edge")          # weak pattern: below the band
     focus = [i for i in new_items(out) if out.served[i.slug] == "focus"]
     tail = [i for i in new_items(out) if out.served[i.slug] == "tail"]
     assert len(focus) == 4 and all(1520 <= i.rating <= 1620 for i in focus)
@@ -153,7 +155,8 @@ def test_tail_prefers_unsettled_patterns():
     tags = {p["slug"]: (["greedy"] if i % 2 else ["heap-priority-queue"]) for i, p in enumerate(in_band)}
     picks = []
     for seed in range(60):
-        out = gen(seed=seed, tags=tags, focus_rating=1400, unsettled={"heap"}, state=st(focus="tries"))
+        out = gen(seed=seed, tags=tags, focus_rating=1400, unsettled={"heap"}, state=st(focus="tries"),
+                  targeting="edge")
         picks += [tags.get(i.slug, [""])[0] for i in new_items(out) if out.served[i.slug] == "tail"]
     # heap (6%) ×2 = 13 vs greedy (9%) = 10 → heap drawn more often despite lower frequency
     assert picks.count("heap-priority-queue") > picks.count("greedy")
@@ -223,3 +226,64 @@ def test_contest_slot_skips_other_dropped_topics_and_estimated_ratings():
 
 def test_default_batch_has_no_contest_slot():
     assert "contest" not in gen().served.values()
+
+
+# ---------- solve targeting (user decision 2026-12-19) ----------
+def test_target_rating_inverts_the_solve_prediction():
+    from app.skill import expected
+    r = b.target_rating(1650, 100, 0.55)
+    assert abs(expected(1650 + 100, r) - 0.55) < 1e-9
+    assert b.target_rating(1650, 100, 0.5) == 1750                 # 50% = exactly S + δ
+
+
+def test_focus_picks_centre_on_the_predicted_target():
+    # focus 1650, δ 0 → R* = 1650 at the default 50%: the median focus pick sits within ~25 of it
+    tags = {p["slug"]: ["greedy"] for p in problems()}
+    rs = []
+    for seed in range(40):
+        out = gen(seed=seed, tags=tags, solve_delta=0.0, source_mix=())
+        rs += [i.rating for i in new_items(out) if out.served[i.slug] == "focus"]
+    rs.sort()
+    assert abs(rs[len(rs) // 2] - b.target_rating(1650, 0, b.BATCH.target_solve)) < 25
+
+
+def test_tail_uses_the_problems_own_pattern_rating():
+    # heap rated 1620, greedy 1800 (no probe slot): tail picks of each pattern sit near their own targets
+    tags = {p["slug"]: (["greedy"] if i % 2 else ["heap-priority-queue"]) for i, p in enumerate(problems())}
+    heap, greedy = [], []
+    for seed in range(40):
+        out = gen(seed=seed, tags=tags, state=st(focus="tries"), solve_delta=0.0, source_mix=(),
+                  ratings={"heap": 1620, "greedy_exchange": 1800}, probes=0)
+        for i in new_items(out):
+            if out.served[i.slug] == "tail":
+                (heap if "heap-priority-queue" in tags[i.slug] else greedy).append(i.rating)
+    assert heap and greedy
+    assert abs(sum(heap) / len(heap) - b.target_rating(1620, 0, b.BATCH.target_solve)) < 40
+    assert abs(sum(greedy) / len(greedy) - b.target_rating(1800, 0, b.BATCH.target_solve)) < 40
+
+
+def test_source_quota_over_two_weeks():
+    from app.heat import Heat
+    hot = {p["slug"]: 1.0 for i, p in enumerate(problems()) if i % 3 == 0}
+    reports = {p["slug"] for i, p in enumerate(problems()) if i % 3 == 1}
+    heat = Heat(hot, {}, {}, 1.0)
+    recent = {"big_tech": 0, "contest": 0, "report": 0}
+    for seed in range(14):
+        out = gen(seed=seed, tags={}, heat=heat, report_slugs=reports, recent_sources=dict(recent),
+                  state=st(served={k: "tail" for k in recent.get("_served", [])}), size=4)
+        for slug, source in out.sources.items():
+            recent[source] += 1
+    total = sum(recent.values())
+    assert abs(recent["big_tech"] - total * 0.5) <= 1
+    assert abs(recent["contest"] - total * 0.25) <= 1 and abs(recent["report"] - total * 0.25) <= 1
+
+
+def test_empty_source_falls_through():
+    out = gen(tags={}, report_slugs=set())          # no reports, no heat: every pick is a contest problem
+    assert len(new_items(out)) == 6 and set(out.sources.values()) == {"contest"}
+
+
+def test_contest_slot_counts_as_contest():
+    out = gen(tags={}, size=3, focus_share=0.5, probes=0, contest_slots=1)
+    assert sum(1 for s in out.sources.values() if s == "contest") >= 1
+    assert any(n.startswith("this week:") for n in out.notes)

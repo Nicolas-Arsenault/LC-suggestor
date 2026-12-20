@@ -42,7 +42,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app import batch as B  # noqa: E402
-from app import catalog, classify, coverage, decisions, estimate, expected, heat as H  # noqa: E402
+from app import catalog, classify, coverage, decisions, estimate, expected, heat as H, queue as Q, reports, skill  # noqa: E402
+from dataclasses import replace  # noqa: E402
 from app.config import BATCH, PUSH_BATCH, DataPaths  # noqa: E402
 from app.patterns import RatingsIndex, core_patterns  # noqa: E402
 from app.skill import expected as elo  # noqa: E402
@@ -52,7 +53,10 @@ from app.service import Coach  # noqa: E402
 
 START = date(2027, 1, 1)
 PER_DAY = 6
-STRATEGIES = ["coach", "coach_push", "random_hot", "random_hot_edge", "topic_list"]
+STRATEGIES = ["coach", "coach_push", "coach_v2", "coach_v2_nomix", "random_hot", "random_hot_edge", "topic_list"]
+# Learner's real P(solved) offset: P(solved) = E(θ + LEARNER_DELTA, R). 2026-12-19: the user's live log has
+# only 8 rated new problems (fit 118, mostly prior), so the sim uses the app's prior, 100 (was +150).
+LEARNER_DELTA = float(__import__("os").environ.get("SIM_LEARNER_DELTA", 100))  # robustness runs vary it
 
 
 def load_world(rng: random.Random):
@@ -87,7 +91,7 @@ class Learner:
         th = self.theta[sub]
         u = self.rng.random()
         self.p_clean = elo(th, r_true)   # felt: "struggled" when a solve was a long shot (< 0.35)
-        out = "clean" if u < self.p_clean else ("messy" if u < elo(th + 150, r_true) else "miss")
+        out = "clean" if u < self.p_clean else ("messy" if u < elo(th + LEARNER_DELTA, r_true) else "miss")
         gain = {"clean": 14, "messy": 10, "miss": 7}[out] * math.exp(-(((r_true - th - 50) / 150) ** 2))
         self.theta[sub] += gain
         pat = sub.split("/")[0]
@@ -97,6 +101,11 @@ class Learner:
                 self.theta[other] += 0.3 * gain
         self.last[sub] = day
         return out
+
+    def resolve(self, sub: str, r_true: float, day: date) -> str:
+        """A re-solve of a problem seen before: easier than its rating (the idea may come back) and it
+        refreshes the subpattern (no forgetting clock). Assumption: familiarity ≈ −150 rating."""
+        return self.attempt(sub, r_true - 150, day)
 
     def forget(self, day: date) -> None:
         for s, last in self.last.items():
@@ -113,16 +122,39 @@ def ms(day: date, i: int = 0) -> int:
     return int(datetime(day.year, day.month, day.day, 12).timestamp() * 1000) + i
 
 
-def entry(slug: str, out: str, rating, day: date, i: int, felt: str = "") -> dict:
+def entry(slug: str, out: str, rating, day: date, i: int, felt: str = "", kind: str = "core") -> dict:
     return {"id": f"e{i}", "ts": ms(day, i), "date": day.isoformat(), "name": slug,
-            "url": f"https://leetcode.com/problems/{slug}/", "rating": rating, "kind": "core", "topics": [],
+            "url": f"https://leetcode.com/problems/{slug}/", "rating": rating, "kind": kind, "topics": [],
             "time": 15 if out == "clean" else 35, "cap": 30, "wrong": 0 if out == "clean" else 1,
             "solved": out != "miss", "hint": False, "reason": "" if out != "miss" else "pattern", "note": "",
             "felt": felt}
 
 
+def parse(strategy: str) -> tuple[str, dict]:
+    """"coach_v2@0.5@0.33" → ("coach_v2", {target_solve: 0.5, focus_share: 0.33})."""
+    name, *rest = strategy.split("@")
+    kw = {}
+    if rest:
+        kw["target_solve"] = float(rest[0])
+    if len(rest) > 1:
+        kw["focus_share"] = float(rest[1])
+    return name, kw
+
+
+REPORTS: set[str] | None = None
+
+
 def run(strategy: str, days: int, seed: int, per_day: int = PER_DAY) -> tuple[list[float], float, list[int]]:
-    """One learner: (true readiness per day, final mean true skill, final band)."""
+    """One learner: (true readiness per day, final mean true skill, final band).
+
+    coach_push / coach_v2 / coach_v2_nomix: ONE batch a day (3 new + up to 2 due re-solves from the
+    app's own queue), the real routine. coach_push = the previous engine (edge targeting, no source
+    mix, re-solves most overdue first); coach_v2 = solve targeting + source mix + triage/archive.
+    Other strategies: `per_day` new problems, no re-solves."""
+    global REPORTS
+    strategy, overrides = parse(strategy)
+    if REPORTS is None:
+        REPORTS = set(reports.by_slug(reports.load(DataPaths(ROOT / "data").interview_reports)))
     rng = random.Random(seed)
     index, heat, cat, tags, classes, truth = load_world(rng)
     learner = Learner(random.Random(seed + 1000))
@@ -145,7 +177,53 @@ def run(strategy: str, days: int, seed: int, per_day: int = PER_DAY) -> tuple[li
     for d in range(days):
         day = START + timedelta(days=d)
         learner.forget(day)
-        if strategy in ("coach", "coach_push"):
+        if strategy in ("coach_push", "coach_v2", "coach_v2_nomix"):
+            key, share = coverage.key_subpatterns(classes, heat)
+            cov = coverage.compute(entries, pairs_fn, rating_fn, day, key, share)
+            ev = decisions.evaluate(
+                state, entries, 0, day, freq=freq, estimated=est_fn,
+                patterns_of=lambda e: [p for p, _ in pairs_fn(e)],
+                missing={p: cov.missing(p) for p in cov.key},
+                gains_of=lambda sk: expected.gains(readiness_problems, {p: s.rating for p, s in sk.items()},
+                                                   set(cov.covered), cov.key))
+            state = decisions.apply(state, ev, ms(day))
+            fs = ev.skills.get(state.focus)
+            passing = [p for p in core_patterns(state.band) if ev.skills[p].passing]
+            ratings = {p: s.rating for p, s in ev.skills.items()}
+            due = Q.due_items(Q.build_queue(entries, index), day)
+            v2 = strategy != "coach_push"
+            if v2:
+                pats = lambda slug: {classes[slug][0][0]} if slug in classes else set()  # noqa: E731
+                due = [i for i in due if i.slug not in state.archived or state.focus in pats(i.slug)]
+                vals = {i.slug: Q.value(i, heat.boost(i.slug),
+                                        max([ev.skills[p].gap for p in pats(i.slug) if p in ev.skills] or [0.0]), day)
+                        for i in due}
+                for i in Q.to_archive(due, vals, day):
+                    if state.focus not in pats(i.slug):
+                        state.archived[i.slug] = {"date": day.isoformat()}
+                due = Q.triage([i for i in due if i.slug not in state.archived], vals)
+            cfg = replace(PUSH_BATCH, **({"targeting": "edge", "source_mix": ()} if not v2 else
+                                       {"source_mix": ()} if strategy == "coach_v2_nomix" else {}), **overrides)
+            delta = skill.fit_solve_offset(skill.solve_samples(
+                entries, 0, ratings, rating_fn, lambda e: [p for p, _ in pairs_fn(e)]))[0] if v2 else None
+            b = B.generate_batch(state, entries, index, due, rng, tags=tags, heat=heat, freq=freq, classes=classes,
+                                 focus_rating=fs.rating if fs else None,
+                                 unsettled={p for p, s in ev.skills.items() if not s.passing},
+                                 focus_subs=coverage.focus_targets(cov, state.focus),
+                                 maintenance=coverage.maintenance_patterns(cov, passing, day),
+                                 focus_fallback=Coach._fallback_patterns(state, ev),
+                                 weakness=coverage.weakness_target(entries, pairs_fn, rating_fn, day),
+                                 ratings=ratings, solve_delta=delta, report_slugs=REPORTS,
+                                 recent_sources=B.recent_sources(state, day, cfg.source_days), cfg=cfg)
+            B.record_served(state, b, day)
+            for it in b.items:
+                if it.resolve:
+                    out = learner.resolve(classes[it.slug][0][1], truth[it.slug], day)
+                    x = index.by_slug[it.slug]
+                    entries.append(entry(it.slug, out, None if x.get("estimated") else round(x["rating"]), day,
+                                         len(entries), kind="redo"))
+            picks = [it.slug for it in b.items if not it.resolve]
+        elif strategy == "coach":
             key, share = coverage.key_subpatterns(classes, heat)
             cov = coverage.compute(entries, pairs_fn, rating_fn, day, key, share)
             ev = decisions.evaluate(
@@ -165,7 +243,7 @@ def run(strategy: str, days: int, seed: int, per_day: int = PER_DAY) -> tuple[li
                                      maintenance=coverage.maintenance_patterns(cov, passing, day),
                                      focus_fallback=Coach._fallback_patterns(state, ev),
                                      weakness=coverage.weakness_target(entries, pairs_fn, rating_fn, day),
-                                     cfg=PUSH_BATCH if strategy == "coach_push" else BATCH)
+                                     cfg=replace(BATCH, targeting="edge", source_mix=()))
                 B.record_served(state, b)
                 if not b.items:
                     break
@@ -207,12 +285,21 @@ def run(strategy: str, days: int, seed: int, per_day: int = PER_DAY) -> tuple[li
     return curve, st.mean(learner.theta.values()), state.band
 
 
+RESULTS: dict[str, list[list[float]]] = {}
+
+
+def paired(a: str, b: str, day: int) -> tuple[float, float]:
+    """Mean and standard error of (a − b) at `day` over paired seeds, in percentage points."""
+    d = [(x[day] - y[day]) * 100 for x, y in zip(RESULTS[a], RESULTS[b])]
+    return st.mean(d), (st.stdev(d) / math.sqrt(len(d)) if len(d) > 1 else 0.0)
+
+
 def main(argv: list[str]) -> int:
     days = int(argv[1]) if len(argv) > 1 else 120
     seeds = int(argv[2]) if len(argv) > 2 else 5
     per_day = int(argv[3]) if len(argv) > 3 else PER_DAY
     strategies = argv[4:] or STRATEGIES
-    unknown = set(strategies) - set(STRATEGIES)
+    unknown = {s for s in strategies if parse(s)[0] not in STRATEGIES}
     if unknown:
         print(f"unknown strategy {sorted(unknown)}; pick from {STRATEGIES}", file=sys.stderr)
         return 2
@@ -224,8 +311,18 @@ def main(argv: list[str]) -> int:
         curves = [c for c, _, _ in runs]
         avg = [st.mean(c[i] for c in curves) * 100 for i in range(days + 1)]
         pts = [avg[0]] + [avg[min(i, days)] for i in (30, 60, 90)] + [avg[-1]]
-        print(f"{s:16} " + " ".join(f"{v:6.1f}%" for v in pts) + f" {st.mean(t for _, t, _ in runs):6.0f}  "
-              + " ".join(f"{c[-1] * 100:.1f}" for c in curves) + " · " + " ".join(str(b[0]) for _, _, b in runs), flush=True)
+        se = lambda i: (st.stdev(c[i] for c in curves) * 100 / math.sqrt(len(curves))  # noqa: E731
+                        if len(curves) > 1 else 0.0)
+        print(f"{s:22} " + " ".join(f"{v:6.1f}%" for v in pts) + f" {st.mean(t for _, t, _ in runs):6.0f}  "
+              + f"±{se(min(60, days)):.2f} (d60) ±{se(days):.2f} (end)", flush=True)
+        RESULTS[s] = curves
+    names = list(RESULTS)
+    if len(names) > 1:
+        print("paired differences vs the first strategy (points ± SE):")
+        for n in names[1:]:
+            for day in (min(60, days), days):
+                m, e = paired(n, names[0], day)
+                print(f"  {n:22} day {day:3}: {m:+.2f} ± {e:.2f}")
     return 0
 
 

@@ -173,6 +173,13 @@ class SkillConfig:
     near_margin: int = 100
     search_lo: float = 600.0
     search_hi: float = 3600.0
+    # P(solve) fitted to the user's own results (skill.fit_solve_offset, user decision 2026-12-19):
+    # P(solve) = E(S + δ, R). The pattern rating S predicts a CLEAN solve; δ says how much more likely
+    # any solve is. Prior δ0 = solve_delta_prior with solve_delta_prior_n pseudo-attempts (keeps the fit
+    # stable on ~60 problems); clamped to solve_delta_bounds.
+    solve_delta_prior: float = 100.0
+    solve_delta_prior_n: float = 20.0
+    solve_delta_bounds: tuple[float, float] = (0.0, 250.0)
 
 
 SKILL = SkillConfig()
@@ -228,6 +235,20 @@ class QueueConfig:
     """
 
     intervals_days: tuple[int, ...] = (3, 7, 16)
+    # Triage (user decision 2026-12-19: the queue grew faster than 2 re-solves a day could clear it).
+    # intervals_bugs: a solved miss tagged "bugs" (an execution slip, the idea was right) has its own
+    #   short chain: one clean re-solve after these days converts it.
+    # value = big-tech boost × (1 + pattern gap / gap_scale) × freshness (if the lesson is at most
+    #   fresh_days old) × reason_factor[last fail tag]. Highest value is re-solved first.
+    # archive_after_days: a due item at least this overdue whose value is below the median of the due
+    #   items is archived (kept, not served) until its pattern becomes the focus.
+    intervals_bugs: tuple[int, ...] = (7,)
+    gap_scale: float = 100.0
+    fresh_days: int = 7
+    freshness: float = 1.5
+    reason_factor: tuple[tuple[str, float], ...] = (("pattern", 1.3), ("state", 1.3), ("slow", 1.1),
+                                                     ("bugs", 1.0), ("", 1.0))
+    archive_after_days: int = 30
 
 
 QUEUE = QueueConfig()
@@ -248,6 +269,17 @@ class BatchConfig:
     contest_slots: new problems drawn from the top of the band, [high - contest_width, high], real
         contest ratings only. contest_allow_tags: topics the interview filter drops but contests ask,
         let in for these slots only. The focus/tail split applies to the remaining slots.
+    targeting (user decision 2026-12-19): "solve" aims every focus/tail/weakness/maintenance pick at
+        `target_solve` = the predicted chance to solve it, P(solve) = E(S + δ, R) with δ fitted to the
+        user's results (skill.fit_solve_offset) and S the problem's own pattern rating (the focus
+        rating for focus slots). Weight = big-tech boost × exp(−((R − R*)/sigma)²), where
+        R* = S + δ + 400·log10(1/target_solve − 1). "edge" = the previous window + edge-bias picker
+        (edge_width/edge_bias), kept ONLY so tools/simulate.py can compare against it.
+    source_mix: share of new problems per source over a rolling `source_days` window
+        (big_tech = on the company-frequency lists or rating-estimated; report = asked in a LeetCode
+        Discuss interview report; contest = real contest rating, on neither list). Each slot draws
+        from the most under-quota source that has a candidate; an empty source falls through to the
+        next. Empty tuple = no quota.
     """
 
     size: int = 6
@@ -261,6 +293,11 @@ class BatchConfig:
     contest_slots: int = 0
     contest_width: int = 100
     contest_allow_tags: tuple[str, ...] = ("number-theory", "combinatorics")
+    targeting: str = "solve"
+    target_solve: float = 0.5    # simulation 2026-12-19: 0.45–0.55 tie, 0.6 worse, 0.7 −1 pt; user prefers harder
+    sigma: float = 50.0
+    source_mix: tuple[tuple[str, float], ...] = (("big_tech", 0.5), ("contest", 0.25), ("report", 0.25))
+    source_days: int = 7
 
 
 BATCH = BatchConfig()
@@ -277,8 +314,8 @@ PUSH_BATCH = BatchConfig(size=3, focus_share=0.5, probes=0, max_resolves=2, cont
 class KnightConfig:
     """Push for LeetCode's Knight badge, next to the interview goal (user decision 2026-12-17).
 
-    enabled: batches use PUSH_BATCH and due re-solves are ordered by queue.push_order; False restores
-        BATCH, most overdue first. The contest log works either way.
+    enabled: batches use PUSH_BATCH; False restores BATCH. Due re-solves are ordered by queue.triage
+        either way (2026-12-19). The contest log works either way.
     target_rating: APPROXIMATE. Knight is the top 25% of contest ratings, so the cutoff moves.
     start_rating: the user's contest rating on 2026-12-17, shown until a logged contest has one.
     remind_days: Today asks for a contest when the last live one is at least this old.
