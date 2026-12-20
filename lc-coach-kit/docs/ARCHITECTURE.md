@@ -124,7 +124,10 @@ Some big-tech loops go as far as 1800–2000 difficulty, so the app keeps climbi
 ## Knight push (`config.KnightConfig`, `contests.py`; user decision 2026-12-17)
 **Why:** the user wants LeetCode's Knight badge quickly, without dropping interview prep. Their log showed that pace
 and contests were the gap, not difficulty. So the push adds volume, timing and contests, and leaves the band rules alone.
-- **Batch** (`PUSH_BATCH`, sized for ~2 h a day): 1 focus + 1 tail + 1 contest problem + 2 re-solves.
+- **Batch** (`PUSH_BATCH`, sized for ~2 h 15 a day): 1 focus + 1 tail + 1 contest problem + 3 re-solves.
+  - **3 re-solves, not 2 (user decision 2026-12-19):** the queue grew faster than 2 a batch cleared it (4 weeks: 16
+    misses in, 9 cleared; 37 due), so the 30-day archive was shelving lessons. +15 min a day. The simulation
+    tables below were run with 2.
   - The **contest slot** draws evenly (no big-tech heat) from the top 100 points of the band. Real contest ratings
     only, no estimates. Number theory and combinatorics are allowed there and nowhere else. They're ~3–4% of problems
     rated 1600–1900, so they show up rarely.
@@ -285,7 +288,7 @@ then replays each problem's attempts oldest first:
 It returns `Batch.items` (public: title, rating, url, resolve flag only — **never a topic**) plus `served`
 (slug → focus/tail/resolve, kept server-side).
 - **Shape while the Knight push is on** (`config.PUSH_BATCH`, see *Knight push*): 3 new problems = 1 focus + 1 tail +
-  1 contest, plus up to 2 due re-solves.
+  1 contest, plus up to 3 due re-solves (2 before 2026-12-19).
 - **Default shape** (`config.BATCH`): 6 new problems = 4 focus + 2 tail, plus up to 2 due re-solves
   (most overdue first) listed on top. New problems are shuffled, so their position doesn't reveal the slot.
 - **Difficulty (`BatchConfig.targeting = "solve"`, user decision 2026-12-19):** every focus, tail, weakness and
@@ -335,7 +338,7 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## API (`app/main.py` → `app/service.py`)
 | Method | Path | Does |
 |---|---|---|
-| GET | `/api/today` | band, decision message (`band_message`) and its short form (`band_headline`), focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, readiness X/4, `knight` (contest summary incl. `history`) |
+| GET | `/api/today` | band, decision message (`band_message`) and its short form (`band_headline`), focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, `resolves_per_batch` (the batch config's `max_resolves`), readiness X/4, `knight` (contest summary incl. `history`) |
 | GET | `/api/progress` | pattern ratings (`rating`, `attempts`, `fail_rate`, `state`, `priority`; weakest first), `bar`, `focus`, buckets (live and history), trailing rate, histories, recent 10, queue (due items in triage order, then not-yet-due), `archived` re-solves, `solve_model` (`delta`, `n`) |
 | GET | `/api/progress/history` | `{readiness: [{date, value, attempts}]}`: expected readiness replayed weekly |
 | GET / POST | `/api/batch` | current batch with per-item `done`, `done_count`, `complete` / generate a new one (`?seed=` for determinism). **409** while the current batch has unlogged problems (`?force=true` overrides; API only). |
@@ -648,7 +651,8 @@ the Knight-push batch (results in *Knight push*).
     - The rest isn't diagnosed. Suspects are thinned-out edge pools and focus on low subpatterns.
 - **Re-run 2026-12-19 (the real routine):**
   - **What changed in the simulator:**
-    - Coach strategies make **one batch a day**: 3 new + up to 2 due re-solves from the app's own queue.
+    - Coach strategies make **one batch a day**: 3 new + up to 2 due re-solves from the app's own queue (results
+      below predate the 2026-12-19 change to 3).
     - A re-solve is an attempt at the problem's rating − 150 (familiarity), and it refreshes the subpattern.
     - The learner's P(solved) = E(θ + 100, R), the app's prior, instead of +150. The user's live log has only
       8 rated new problems.

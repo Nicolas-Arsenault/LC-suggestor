@@ -205,6 +205,15 @@ def test_push_batch_is_one_focus_one_tail_one_contest():
         assert all(1650 <= rating[s] <= 1750 for s, slot in out.served.items() if slot == "contest")
 
 
+def test_push_batch_serves_three_due_resolves_first():
+    """User decision 2026-12-19: 3 new + 3 re-solves (was 2), so the queue drains."""
+    due = [qi(f"due-{i}") for i in range(5)]
+    out = push(due=due)
+    resolves = [i for i in out.items if i.resolve]
+    assert [i.slug for i in resolves] == ["due-0", "due-1", "due-2"]
+    assert out.items[:3] == resolves and len(out.items) == 6
+
+
 def test_contest_slot_allows_contest_topics_only_there():
     # everything at the top of the band is number theory: only the contest slot may use it
     tags = {p["slug"]: ["number-theory"] if p["rating"] >= 1650 else ["greedy"] for p in problems()}

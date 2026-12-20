@@ -83,7 +83,7 @@ async function showToday() {
     ...knightSection(t.knight),
     h("h1", {}, "Re-solves"),
     h("p", { class: "line" }, t.due_count === 0 ? "Nothing due" : `${t.due_count} due`,
-      t.due_count > 2 ? why("Each batch includes 2 re-solves.") : null),
+      t.due_count > t.resolves_per_batch ? why(`Each batch includes ${t.resolves_per_batch} re-solves, most valuable first.`) : null),
     start,
     h("a", { class: "link secondary", href: "#log" }, "Log a solve"),
   );

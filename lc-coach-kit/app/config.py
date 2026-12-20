@@ -287,12 +287,13 @@ class BatchConfig:
 
 BATCH = BatchConfig()
 
-# Knight push (user decision 2026-12-17): ~2 h a day = 3 new problems (30 min each) + 2 re-solves
-# (15 min each). 1 focus + 1 tail + 1 contest problem: less focus than BATCH's 4 + 2 on purpose, for
+# Knight push (user decision 2026-12-17): ~2 h 15 a day = 3 new problems (30 min each) + 3 re-solves
+# (15 min each). Re-solves went 2 → 3 on 2026-12-19 (user decision): the queue grew faster than 2 a
+# batch cleared it (4 weeks: 16 misses in, 9 cleared), and the 30-day archive was shelving lessons. 1 focus + 1 tail + 1 contest problem: less focus than BATCH's 4 + 2 on purpose, for
 # cold recognition and for the breadth the band raise needs. No separate probe: the contest slot
 # already sits at the top of the band. It was planned ABOVE the band (high to high + 100), but in
 # simulation that mix lost to BATCH for learners at 1500-1600 (docs/ARCHITECTURE.md, Knight push).
-PUSH_BATCH = BatchConfig(size=3, focus_share=0.5, probes=0, max_resolves=2, contest_slots=1)
+PUSH_BATCH = BatchConfig(size=3, focus_share=0.5, probes=0, max_resolves=3, contest_slots=1)
 
 
 @dataclass(frozen=True)

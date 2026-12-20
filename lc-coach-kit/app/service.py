@@ -439,6 +439,7 @@ class Coach:
             "focus_bar": state.band[1],
             "focus_why": ev.choice.why,
             "due_count": len(due),
+            "resolves_per_batch": (config_mod.PUSH_BATCH if config_mod.KNIGHT.enabled else config_mod.BATCH).max_resolves,
             "batch": self._batch_summary(log, state),
             "expected": self.expected_readiness(log, ev),
             "readiness_met": sum(c.met for c in ready),

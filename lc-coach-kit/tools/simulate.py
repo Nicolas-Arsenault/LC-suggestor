@@ -147,7 +147,7 @@ REPORTS: set[str] | None = None
 def run(strategy: str, days: int, seed: int, per_day: int = PER_DAY) -> tuple[list[float], float, list[int]]:
     """One learner: (true readiness per day, final mean true skill, final band).
 
-    coach_push / coach_v2 / coach_v2_nomix: ONE batch a day (3 new + up to 2 due re-solves from the
+    coach_push / coach_v2 / coach_v2_nomix: ONE batch a day (3 new + up to 3 due re-solves (2 before 2026-12-19) from the
     app's own queue), the real routine. coach_push = the previous engine (edge targeting, no source
     mix, re-solves most overdue first); coach_v2 = solve targeting + source mix + triage/archive.
     Other strategies: `per_day` new problems, no re-solves."""
