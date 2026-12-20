@@ -196,9 +196,26 @@ Tick **Timed mock** when logging a mock interview.
   .venv/bin/python -m app.speech --install-model   # 466 MB speech model, local only
   .venv/bin/python -m app.lcdataset                # problem statements + hidden tests (37 MB)
   ```
-- **To do:** reading the interview reports was paused at 1,268 of 2,034 posts. It resumes by itself on
-  `./run.sh`, or run `.venv/bin/python -m app.reports` (safe to stop and rerun; progress is saved every 8 posts).
+- **Interview reports:** all 2,035 posts read (2026-12-09). `./run.sh` refreshes them weekly, or run
+  `.venv/bin/python -m app.reports` (safe to stop and rerun; progress is saved every 8 posts).
 - **Privacy:** audio stays on your Mac and is deleted after transcription. `LC_AUTO_REPORTS=0` stops the weekly
   Discuss refresh.
+
+**OOD / low-level design mocks (once a week, optional).** On **Mock**, switch to *OOD / low-level design* (Amazon,
+Microsoft, Uber and Salesforce run these rounds).
+- **The round (50 min):** you get one line, e.g. "Design a parking lot.", and the requirements are vague on purpose.
+  Ask about actors, use cases and constraints out loud. The interviewer answers from a hidden spec but never
+  volunteers it. Then write the core classes in Python while explaining your choices, and answer 2 follow-ups about
+  extending the design.
+- **Problems:** 33 classic problems from
+  [awesome-low-level-design](https://github.com/ashishps1/awesome-low-level-design), plus questions that LeetCode
+  Discuss interview reports name at least twice. Picks are weighted by how often reports mention them (for your
+  company, if you picked one).
+- **The report:** whether your code parses and which classes and relationships it has (nothing runs). Each of your
+  interviewer's requirements is marked covered, partial or missed. A 1–4 score on Requirements / Object modeling /
+  Design quality / Code / Communication ([rubric](lc-coach-kit/docs/ood_rubric.md)), then one reference design to
+  compare with. OOD scores have their own Progress chart and don't count toward coding readiness.
+- **Setup:** none. `./run.sh` downloads the problem bank (GPL-3.0, kept local in git-ignored `data/`, never
+  committed). Rebuild it with `.venv/bin/python -m app.lld --force`.
 
 Design details, decisions and failure modes: [`lc-coach-kit/docs/ARCHITECTURE.md`](lc-coach-kit/docs/ARCHITECTURE.md).

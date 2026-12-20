@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import batch as batch_mod
 from . import heat as heat_mod
-from . import lcdataset, llm, mock, reports, runner, speech, statement
+from . import lcdataset, lld, llm, mock, reports, runner, speech, statement
 from .tags import TagFetchError
 from .config import HEAT, MOCK
 from .patterns import PATTERNS, core_patterns
@@ -22,6 +22,7 @@ from .store import StoreError, load_json
 from .taxonomy import SUBPATTERNS, TAXONOMY
 
 RUBRIC = Path(__file__).resolve().parent.parent / "docs" / "mock_rubric.md"
+OOD_RUBRIC = Path(__file__).resolve().parent.parent / "docs" / "ood_rubric.md"
 
 
 class MockMixin:
@@ -30,6 +31,9 @@ class MockMixin:
     # ---------- data ----------
     def _dataset(self) -> dict[str, dict]:
         return self._cached(self.paths.lc_dataset, lcdataset.load)
+
+    def _lld_bank(self) -> dict[str, dict]:
+        return self._cached(self.paths.lld_bank, lld.load)
 
     def _reports_doc(self) -> dict:
         return self._cached(self.paths.interview_reports, reports.load)
@@ -67,7 +71,9 @@ class MockMixin:
         # The LeetCode dataset is optional: without it mocks still run, just without hidden tests.
         if not self.llm_available():
             missing.append("the Claude Code CLI")
-        return {"missing": missing, "due": mock.due(hist, self.today().isoformat(), skipped=self._skipped_weeks()), "active": active,
+        return {"missing": missing, "due": mock.due(hist, self.today().isoformat(), skipped=self._skipped_weeks()),
+                "due_ood": mock.due(hist, self.today().isoformat(), skipped=self._skipped_weeks(), kind="ood"),
+                "ood_minutes": MOCK.ood_minutes, "ood_axes": list(mock.OOD_AXES), "ood_bank": len(self._lld_bank()), "active": active,
                 "companies": list(HEAT.companies), "minutes": MOCK.minutes, "followups": MOCK.followups,
                 "axes": list(mock.AXES), "verdicts": [v for v in mock.HUMAN_VERDICTS if v],
                 "reports": self.reports_status()}
@@ -80,11 +86,13 @@ class MockMixin:
         p = self._skips_path()
         return set(load_json(p)) if p.exists() else set()
 
-    def mock_skip_week(self) -> dict:
-        """Hide this week's "Mock due" suggestion (mocks are optional)."""
+    def mock_skip_week(self, kind: str = "coding") -> dict:
+        """Hide this week's suggestion for one mock type (mocks are optional)."""
         from .store import save_json_atomic
+        if kind not in mock.TYPES:
+            raise StoreError(f"type must be one of {', '.join(mock.TYPES)}")
         with self.mock_lock:
-            weeks = self._skipped_weeks() | {mock.week_key(self.today())}
+            weeks = self._skipped_weeks() | {mock.skip_key(kind, self.today())}
             self.paths.mocks.mkdir(parents=True, exist_ok=True)
             save_json_atomic(self._skips_path(), sorted(weeks))
         return self.mock_status()
@@ -99,7 +107,7 @@ class MockMixin:
         with self.mock_lock:
             mock.save(self.paths.mocks, m)
         out = mock.public(m)
-        if fields.get("title"):
+        if fields.get("title") and mock.type_of(m) == "coding":      # OOD isn't a LeetCode problem
             out["log_prefill"] = {"name": m["title"], "url": m["url"], "rating": m["rating"] or "", "kind": "core",
                                   "topics": ["Mock"], "date": m["date"], "direct": True,
                                   "note": f"Human mock{(' (' + m['company'] + ')') if m['company'] else ''}"
@@ -117,15 +125,19 @@ class MockMixin:
         from datetime import date
         doc = self._reports_doc()
         fetched = doc.get("fetched")
-        pending = any(p.get("extracted") is None for p in doc.get("posts", {}).values())
+        pending = any(p.get("extracted") is None or (p.get("lld") is None and reports.mentions_lld(p))
+                      for p in doc.get("posts", {}).values())
         if fetched and (self.today() - date.fromisoformat(fetched)).days < max_age_days and not pending:
             return False
         return self.start_report_mining()
 
     def start_report_mining(self) -> bool:
         """Fetch new interview reports and extract them with the CLI (background)."""
-        extract = (lambda chunk: llm.extract_reports(self.cli, chunk)) if self.llm_available() else None
-        return self.report_miner.start(extract, set(self._catalog()))
+        cli_ok = self.llm_available()
+        bank = {i: p["title"] for i, p in self._lld_bank().items()}
+        extract = (lambda chunk: llm.extract_reports(self.cli, chunk)) if cli_ok else None
+        extract_lld = (lambda chunk: llm.extract_lld_reports(self.cli, chunk, bank)) if cli_ok else None
+        return self.report_miner.start(extract, set(self._catalog()), extract_lld=extract_lld, bank_ids=set(bank))
 
     # ---------- start ----------
     def _mock_candidates(self, company: str) -> list[mock.Candidate]:
@@ -170,14 +182,18 @@ class MockMixin:
             f'LeetCode problem "{m["title"]}" ({m["url"]}). Its statement isn\'t available here (premium): '
             "use your knowledge of this exact LeetCode problem.")
 
-    def mock_start(self, company: str = "", seed: int | None = None) -> dict:
+    def mock_start(self, company: str = "", seed: int | None = None, kind: str = "coding") -> dict:
         status = self.mock_status()
         if status["missing"]:
             raise StoreError("set up first: " + "; ".join(status["missing"]))
         if company and company not in HEAT.companies:
             raise StoreError(f"unknown company {company!r}")
+        if kind not in mock.TYPES:
+            raise StoreError(f"type must be one of {', '.join(mock.TYPES)}")
         if status["active"]:
             raise StoreError("a mock is already in progress: finish or abandon it first")
+        if kind == "ood":
+            return self._ood_start(company, seed)
         log = self._log()
         state = self._state(log)
         ev = self._evaluate(log, state)
@@ -208,6 +224,47 @@ class MockMixin:
                        "read it, ask me any clarifying questions, and talk me through your approach before you code."),
              "reported": reported[:5], "qa": [], "snapshots": [], "transcript": [], "followups": [],
              "solve_started_s": None, "submitted_s": None, "final_code": "", "report": None, "error": ""}
+        mock.save(self.paths.mocks, m)
+        return mock.public(m)
+
+    def _ood_start(self, company: str, seed: int | None) -> dict:
+        """OOD round: pick a problem (bank + reported questions), fix its hidden requirements."""
+        bank = self._lld_bank()
+        questions = reports.lld_questions(self._reports_doc())
+        cands = mock.ood_candidates(bank, questions, self.today(), company)
+        done = {m.get("ood_key") for m in mock.history(self.paths.mocks)
+                if mock.type_of(m) == "ood" and m["phase"] == "done"}
+        pick = mock.choose_ood(cands, done, random.Random(seed))
+        if pick is None:
+            raise StoreError("no OOD problem left: build the bank with `python -m app.lld`")
+
+        def matches(q: dict) -> bool:
+            return (q.get("bank_id") == pick.key) if pick.in_bank else (
+                f"report:{mock.norm_title(q['title'])}" == pick.key)
+        reported = [q for q in questions if matches(q)]
+        reported = [q for q in reported if q["company"] == company] + [q for q in reported if q["company"] != company] \
+            if company else reported
+        if pick.in_bank:
+            p = bank[pick.key]
+            reqs, reference, prompt = p["requirements"], p.get("reference", ""), p["prompt"]
+            if len(reqs) > MOCK.ood_max_requirements:       # a whole product: keep a 50-minute core
+                reqs = llm.ood_trim(self._require_cli(), pick.title, reqs, reported, MOCK.ood_max_requirements)
+        else:
+            reqs = llm.ood_spec(self._require_cli(), pick.title, reported)
+            reference, prompt = "", f"Design {pick.title}."
+        who = f" at {company}" if company else ""
+        m = {"id": mock.new_id(), "type": "ood", "ood_key": pick.key, "date": self.today().isoformat(),
+             "started_ts": self.now_ms(), "company": company, "slug": "", "title": pick.title, "rating": None,
+             "url": "", "pattern": None, "sub": None, "phase": "clarify", "statement": prompt,
+             "starter": f"# {prompt}\n# Write the core classes in Python: enums, classes, key methods.\n",
+             "has_tests": False, "requirements": reqs, "reference": reference, "header": "", "entry": "",
+             "asserts": [],
+             "intro": (f"Hi, I'll be your interviewer{who} today. This is an object-oriented design round. "
+                       f"{prompt} The requirements are intentionally open: ask me what you need, then walk me "
+                       "through your classes as you write them."),
+             "reported": [{k: q[k] for k in ("company", "date", "follow_ups", "requirements")} for q in reported[:5]],
+             "qa": [], "snapshots": [], "transcript": [], "followups": [], "solve_started_s": None,
+             "submitted_s": None, "final_code": "", "report": None, "error": ""}
         mock.save(self.paths.mocks, m)
         return mock.public(m)
 
@@ -245,7 +302,10 @@ class MockMixin:
         heard = " ".join(s.text for s in segs).strip()
         start = max(0.0, round(t - max((s.end for s in segs), default=0.0), 1))   # the clip began this long ago
         out = {"heard": heard}
-        if purpose == "clarify" and heard:
+        if purpose == "clarify" and heard and mock.type_of(m) == "ood":
+            out["reply"] = llm.ood_interviewer_reply(self._require_cli(), m["company"], m["title"],
+                                                     m["requirements"], m["qa"], heard)
+        elif purpose == "clarify" and heard:
             out["reply"] = llm.interviewer_reply(self._require_cli(), m["company"], self._cli_statement(m),
                                                  m.get("reference", ""), m["qa"], heard)
         with self.mock_lock:
@@ -331,7 +391,9 @@ class MockMixin:
             m["snapshots"].append({"t": m["submitted_s"], "code": code[:20000]})
             mock.save(self.paths.mocks, m)
         try:
-            fus = llm.mock_followups(self._require_cli(), m["company"], self._cli_statement(m), code, m["reported"],
+            fus = llm.ood_followups(self._require_cli(), m["company"], m["title"], m["requirements"], code,
+                                    m["reported"], MOCK.followups) if mock.type_of(m) == "ood" else \
+                llm.mock_followups(self._require_cli(), m["company"], self._cli_statement(m), code, m["reported"],
                                      self._followup_context(m), MOCK.followups)
         except llm.LLMError as exc:
             fus, m["error"] = [], f"follow-ups unavailable: {exc}"
@@ -399,6 +461,8 @@ class MockMixin:
         timeline = "\n\n".join(f"[{mock.fmt_ts(s['t'])}]\n{s['code']}" for s in m["snapshots"][-6:])
         fu_txt = "\n".join(f"Q ({f['source']}): {f['question']}\nA: {f.get('answer') or '(no answer)'}"
                            for f in m["followups"])
+        if mock.type_of(m) == "ood":
+            return self._score_ood(mid, m, sig, sig_txt, timeline, fu_txt, errors)
         report = {"tests": tests.to_dict(), "signals": sig, "axes": None, "verdict": None, "summary": "",
                   "top_fixes": [], "fail_reason": ""}
         try:
@@ -428,6 +492,31 @@ class MockMixin:
                        "error": "; ".join(filter(None, [m2.get("error", "")] + errors))})
             mock.save(self.paths.mocks, m2)
 
+    def _score_ood(self, mid: str, m: dict, sig: dict, sig_txt: str, timeline: str, fu_txt: str,
+                   errors: list[str]) -> None:
+        """OOD report: code facts (ast), rubric scores, requirement coverage, then the reference design
+        is revealed. No log prefill: it isn't a LeetCode problem."""
+        facts = mock.ood_facts(m["final_code"])
+        report = {"tests": {"ran": False, "reason": "OOD round: nothing runs", "passed": 0, "total": 0,
+                            "results": []},
+                  "signals": sig, "facts": facts, "axes": None, "verdict": None, "requirements": [],
+                  "summary": "", "top_fixes": [], "fail_reason": ""}
+        try:
+            rubric = OOD_RUBRIC.read_text() if OOD_RUBRIC.exists() else ""
+            sc = llm.score_ood(self._require_cli(), rubric, m["company"], m["title"], m["requirements"],
+                               mock.transcript_text(m["transcript"]), timeline, m["final_code"],
+                               mock.ood_facts_text(facts), fu_txt, sig_txt, m.get("reference", ""))
+            report.update(sc)
+            report["verdict"] = mock.verdict({a: v["score"] for a, v in sc["axes"].items()}, mock.OOD_AXES)
+        except llm.LLMError as exc:
+            errors.append(f"scoring failed: {exc}")
+        with self.mock_lock:
+            m2 = self._mock(mid)
+            m2.update({"transcript": m["transcript"], "report": report, "phase": "done",
+                       "reference_design": m.get("reference", ""),
+                       "error": "; ".join(filter(None, [m2.get("error", "")] + errors))})
+            mock.save(self.paths.mocks, m2)
+
     def mock_history(self) -> list[dict]:
         """Finished mocks, newest first: what Progress plots and lists."""
         out = []
@@ -435,7 +524,8 @@ class MockMixin:
             if m["phase"] != "done" or not m.get("report"):
                 continue
             r = m["report"]
-            out.append({"id": m["id"], "kind": m.get("kind", "ai"), "date": m["date"], "company": m["company"],
+            out.append({"id": m["id"], "kind": m.get("kind", "ai"), "type": mock.type_of(m), "date": m["date"],
+                        "company": m["company"],
                         "title": m["title"], "rating": m["rating"], "verdict": r.get("verdict"),
                         "scores": {a: v["score"] for a, v in (r.get("axes") or {}).items()},
                         "tests": f"{r['tests']['passed']}/{r['tests']['total']}" if r["tests"]["ran"] else "—"})
