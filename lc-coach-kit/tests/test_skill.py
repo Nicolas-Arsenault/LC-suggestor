@@ -67,9 +67,8 @@ def test_passing_needs_bar_and_five_attempts():
 
 
 def test_entry_counts_for_each_of_its_patterns():
-    sk = k.rate_patterns([e(0, topics=("Greedy", "Heap", "Mock"))], BASE, BAND, TODAY)
+    sk = k.rate_patterns([e(0, topics=("Greedy", "Heap"))], BASE, BAND, TODAY)
     assert sk["greedy_exchange"].attempts == sk["heap"].attempts == 1
-    assert "mock" not in sk
 
 
 # ---------- focus choice ----------
@@ -122,3 +121,20 @@ def test_non_core_focus_is_replaced():
 def test_core_set_is_what_focus_considers():
     sk = skills_with(dp_bitmask=(1000, 9))                # not a core pattern
     assert k.choose_focus(sk, None).chosen in CORE_PATTERNS
+
+
+# ---------- P(solve) fit (user decision 2026-12-19) ----------
+def test_solve_offset_recovers_a_known_offset_prior_when_empty_and_clamped():
+    import random
+    from app.skill import expected, fit_solve_offset
+    rng = random.Random(3)
+    data = [(1650.0, r, rng.random() < expected(1650 + 160, r))
+            for r in (rng.uniform(1500, 1950) for _ in range(3000))]
+    d, n = fit_solve_offset(data)
+    assert n == 3000 and abs(d - 160) < 15
+    assert fit_solve_offset([]) == (100.0, 0)                       # prior
+    assert fit_solve_offset([(1500.0, 2500.0, True)] * 500)[0] == 250.0   # clamped at the top
+    from app.config import SkillConfig
+    few = data[:8]                                                  # little data: the prior pulls toward 100
+    shrunk, raw = fit_solve_offset(few)[0], fit_solve_offset(few, SkillConfig(solve_delta_prior_n=0))[0]
+    assert abs(shrunk - 100) < abs(raw - 100) or raw == shrunk == 100

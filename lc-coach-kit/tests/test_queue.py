@@ -4,7 +4,7 @@ import pytest
 
 from app import store
 from app.patterns import RatingsIndex
-from app.queue import build_queue, due_items
+from app.queue import build_queue, due_items, to_archive, triage, value
 from conftest import SAMPLE_RATINGS, make_entry
 
 IDX = RatingsIndex.from_list(SAMPLE_RATINGS)
@@ -114,3 +114,52 @@ def test_real_queue_contains_known_failures(real_data_dir):
     assert "minimum-operations-to-halve-array-sum" not in slugs
     boats = next(i for i in q if i.slug == "boats-to-save-people")
     assert boats.stage == 1
+
+
+# ---------- Knight push: order + contest seeds ----------
+SEED = {"slug": "grid-game", "name": "Grid Game", "source": "contest", "reason": "pattern",
+        "since": "2026-12-05", "due": "2026-12-06"}
+
+
+def test_triage_contest_first_then_by_value():
+    entries = [att(1, "A", solved=False, reason="bugs"), att(2, "B", **MISS),
+               att(4, "C", solved=False, reason="state"), att(5, "D", solved=False, reason="slow")]
+    due = due_items(build_queue(entries, IDX, [SEED]), date(2026, 12, 20))
+    values = {"A": 1.0, "B": 3.0, "C": 2.0, "D": 0.5}
+    vals = {i.slug: values[i.name] for i in due if i.name in values}
+    assert [i.name for i in triage(due, vals)] == ["Grid Game", "B", "C", "A", "D"]
+    assert triage([], {}) == []
+
+
+def test_value_weighs_heat_gap_freshness_and_reason():
+    item = only([att(10, **MISS)])
+    today = date(2026, 12, 15)
+    assert value(item, 1.0, 0.0, today) == pytest.approx(1.5 * 1.3)          # fresh, recognition miss
+    assert value(item, 2.0, 100.0, today) == pytest.approx(2 * 2 * 1.5 * 1.3)
+    assert value(item, 1.0, 0.0, date(2026, 12, 30)) == pytest.approx(1.3)   # 20 days later: not fresh
+
+
+def test_solved_bug_miss_converts_after_one_clean_resolve():
+    item = only([att(1, solved=True, wrong=2, reason="bugs")])
+    assert (item.chain, item.due) == ("bugs", date(2026, 12, 8))             # +7
+    assert build_queue([att(1, solved=True, wrong=2, reason="bugs"), att(8, kind="redo")], IDX) == []
+    # an unsolved "bugs" miss keeps the full chain
+    assert only([att(1, solved=False, reason="bugs")]).chain == "full"
+
+
+def test_archive_only_old_low_value_non_contest_items():
+    entries = [att(1, "A", **MISS), att(2, "B", **MISS), att(3, "C", **MISS)]
+    due = due_items(build_queue(entries, IDX, [SEED]), date(2027, 1, 20))
+    vals = {i.slug: v for i, v in zip(due, [0.1, 5.0, 4.0, 3.0])}
+    out = to_archive(due, vals, date(2027, 1, 20))
+    assert all(i.source != "contest" for i in out)
+    assert all(vals[i.slug] < sorted(vals.values())[2] for i in out) and out
+    assert to_archive(due[:1], vals, date(2027, 1, 20)) == []
+
+
+def test_contest_seed_is_added_despite_an_older_clean_solve_but_not_after_a_new_one():
+    item = only([att(1, "2017. Grid Game")], coach_seed=[SEED])
+    assert item.source == "contest" and item.due == date(2026, 12, 6)
+    assert build_queue([att(5, "2017. Grid Game")], IDX, [SEED]) == []      # upsolved the same day
+    assert only([att(1, "2017. Grid Game", **MISS)], coach_seed=[SEED]).source == "log"   # never twice
+    assert only([], coach_seed=[SEED, SEED]).slug == "grid-game"

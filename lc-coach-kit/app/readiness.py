@@ -1,8 +1,10 @@
-"""SPEC finish line: the five "big-tech ready" criteria, each with its current numbers.
+"""SPEC finish line: the four "big-tech ready" criteria, each with its current numbers.
 
 Pure: (state, live entries, slot_of, today, pattern skills) → list of Criterion. Shown as a checklist on
-Progress and summarized ("2/5 ready") on Today. Thresholds: config.ReadinessConfig.
+Progress and summarized ("2/4 ready") on Today. Thresholds: config.ReadinessConfig.
 Only LIVE entries (after the stats baseline) count — history is failure-biased.
+The SPEC's fifth criterion (clean timed mocks) was removed on 2026-12-19 with the mock feature:
+the app's scope is LeetCode only.
 """
 
 from __future__ import annotations
@@ -12,10 +14,10 @@ from datetime import date
 
 from .config import READINESS, STATS, ReadinessConfig, StatsConfig
 from .decisions import LEAK_BUCKETS, SlotOf
-from .patterns import core_patterns, is_mock
+from .patterns import core_patterns
 from .skill import PatternSkill
 from .state import CoachState
-from .stats import REASON_TO_BUCKET, decision_window, is_clean, is_cold, is_cold_clean, newest_first
+from .stats import REASON_TO_BUCKET, decision_window, is_cold, is_cold_clean, newest_first
 
 
 @dataclass
@@ -77,9 +79,4 @@ def evaluate(state: CoachState, live: list[dict], slot_of: SlotOf, today: date,
                                                                      if len(win) < cfg.leak_min_cold else ""),
         f"< {cfg.leak_rate:.0%} of misses, over ≥ {cfg.leak_min_cold} cold attempts"))
 
-    # 5. Performance: clean timed talk-aloud mocks.
-    mocks = sum(1 for e in live if is_mock(e) and is_clean(e))
-    out.append(Criterion(
-        "mocks", "Clean timed talk-aloud mocks", mocks >= cfg.mocks_needed,
-        f"{mocks}/{cfg.mocks_needed}", f"≥ {cfg.mocks_needed} logged with topic 'Mock'"))
     return out

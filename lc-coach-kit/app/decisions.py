@@ -60,6 +60,8 @@ class BandDecision:
     rate: BandRate | None = None   # the raise criterion (band_solve_rate)
     new_band: list[int] | None = None
     message: str = ""
+    # One short fact for the Today screen (UI cleanup 2026-12-19); `message` keeps the full detail.
+    headline: str = ""
 
 
 @dataclass
@@ -139,14 +141,18 @@ def evaluate_band(state: CoachState, live: list[dict], skills: dict[str, Pattern
     if (rate.rate is not None and rate.rate >= cfg.raise_rate and rate.breadth >= cfg.raise_breadth
             and rate.samples >= cfg.raise_min_samples and not lands_low):
         nb = [state.band[0] + cfg.band_step, state.band[1] + cfg.band_step]
-        return BandDecision("raise", new_band=nb, **base, message=f"Raised to {_fmt_band(nb)} · {summary}")
+        return BandDecision("raise", new_band=nb, **base, message=f"Raised to {_fmt_band(nb)} · {summary}",
+                            headline=f"Raised to {_fmt_band(nb)}")
     if len(cold) >= cfg.band_min_samples and median < state.band[0] - cfg.lower_margin:
         nb = [state.band[0] - cfg.band_step, state.band[1] - cfg.band_step]
         return BandDecision("lower", new_band=nb, **base, message=(
             f"Lowered to {_fmt_band(nb)} · median pattern rating {round(median)} is more than "
-            f"{cfg.lower_margin} below {state.band[0]}"))
+            f"{cfg.lower_margin} below {state.band[0]}"), headline=f"Lowered to {_fmt_band(nb)}")
+    # hold headline: the raise rate vs what's needed, or the sample count while it's still collecting
+    headline = (f"collecting data · {rate.samples}/{cfg.raise_min_samples}" if rate.rate is None
+                else f"{pct} solve rate · need {cfg.raise_rate:.0%}")
     return BandDecision("hold", **base, message=(
-        f"Holding {_fmt_band(state.band)} · {summary} · next: {next_label}"))
+        f"Holding {_fmt_band(state.band)} · {summary} · next: {next_label}"), headline=headline)
 
 
 def _block_done(state: CoachState, entries: list[dict], today: date,

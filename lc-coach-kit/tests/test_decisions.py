@@ -68,6 +68,7 @@ def test_no_data_holds_and_says_what_is_missing():
     assert r.band.action == "hold" and r.band.rate.rate is None
     assert r.band.message.startswith("Holding 1600–1750 · – band solve rate over 0 patterns (need 50%)")
     assert "0/15 attempts" in r.band.message
+    assert r.band.headline == "collecting data · 0/15"         # short Today line; message keeps the detail
 
 
 def test_raise_at_half_solved_across_patterns():
@@ -75,12 +76,14 @@ def test_raise_at_half_solved_across_patterns():
     assert r.band.rate.rate == 0.5 and r.band.rate.breadth == 1.0
     assert r.band.action == "raise" and r.band.new_band == [1700, 1850]
     assert r.band.message.startswith("Raised to 1700–1850 · 50% band solve rate over 20 patterns")
+    assert r.band.headline == "Raised to 1700–1850"
 
 
 def test_no_raise_into_the_lower_zone():
     # 50% at 1700 leaves the median pattern rating ~1634 < 1650: raising to 1700 would lower right away
     r = ev(state(), spread("c" * 20 + "m" * 20, rating=1700))
     assert r.band.rate.rate == 0.5 and r.band.action == "hold" and "must reach 1650" in r.band.message
+    assert r.band.headline == "50% solve rate · need 50%"
 
 
 def test_no_raise_below_half():
@@ -131,6 +134,7 @@ def misses_everywhere(n_per=1, rating=1400, start=0):
 def test_lower_when_median_pattern_rating_is_below_the_band():
     r = ev(state(), misses_everywhere(2))
     assert r.band.action == "lower" and "median pattern rating" in r.band.message
+    assert r.band.headline.startswith("Lowered to ")
     # being at your edge (misses on HARD problems in one pattern) never lowers: ratings account for it
     assert ev(state(), seq("c" * 4 + "m" * 8)).band.action == "hold"
     assert ev(state(), misses_everywhere(1)[:9]).band.action == "hold"   # 9 < 10 samples

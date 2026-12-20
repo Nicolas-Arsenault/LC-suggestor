@@ -13,22 +13,20 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/skill.py` | Per-pattern skill ratings for the current band + the interview-weighted, sticky focus choice. |
 | `app/decisions.py` | Band raise (band solve rate ≥ 50% across patterns) / lower (median pattern rating) / hold + focus hold/switch; pure `evaluate` and `apply`. |
 | `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted. |
-| `app/batch.py` | Batch generation: band → interview-class filter → 70% focus / 30% tail → due re-solves → no repeats, no labels. |
+| `app/batch.py` | Batch generation: band → interview-class filter → focus / tail / contest slots → due re-solves → no repeats, no labels. |
+| `app/contests.py` | Contest log for the Knight push (`data/contests.json`): validation, next-day re-solve seed, rating summary. |
 | `app/service.py` | `Coach`: the only read-modify-write path (lock → load → validate → save → re-decide → save state). |
 | `app/main.py` | FastAPI routes (thin) + static UI; `create_app(paths)`; `LC_DATA_DIR` env. |
-| `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries). |
+| `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries, contest). |
 | `app/llm.py` | Claude Code CLI wrapper (`claude -p … --output-format json --json-schema`), bounded digest, free-text parsing, focus picker. |
 | `app/tags.py` | Automatic, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
-| `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
+| `app/readiness.py` | 4 big-tech-ready criteria with current numbers (the SPEC's mock criterion was removed 2026-12-19). |
 | `app/catalog.py` | LeetCode problem list (difficulty, acceptance, premium, tags) in ~42 paged requests. |
 | `app/estimate.py` | Estimated ratings for unrated hot problems: data fit + background Claude CLI refinement. |
 | `app/taxonomy.py` | Pattern → subpattern table (the variants big tech asks); subpattern labels double as log topics. |
 | `app/classify.py` | Claude CLI classifies problems into (pattern, subpattern), cached; background job. |
 | `app/coverage.py` | Key subpatterns (by heat), coverage from cold-clean on-time solves, focus targets, maintenance. |
 | `app/expected.py` | Expected readiness (share of recent big-tech questions you'd clean-solve) and per-pattern gains that drive focus. |
-| `app/runner.py` | Runs a LeetCode-style Python solution against hidden tests in a subprocess (mock reports only). |
-| `app/lld.py` | OOD problem bank: downloads awesome-low-level-design (GPL-3.0) into git-ignored `data/lld_bank.json`. |
-| `app/speech.py` | Local speech-to-text for mocks: ffmpeg + whisper.cpp; audio stays on the Mac. |
 | `app/lc_profile.py` | Imports the problems you've solved on LeetCode (session cookie, never stored) into `data/lc_solved.json`, as light rating evidence. |
 | `app/heat.py` | Big-tech "heat": recency-weighted company frequencies → per-problem batch boost + per-pattern frequency table. |
 | `app/dashboard_md.py` | Regenerates `data/lc-coach-log.md` after every change. |
@@ -123,6 +121,44 @@ Some big-tech loops go as far as 1800–2000 difficulty, so the app keeps climbi
 - **Goal display:** `config.GoalConfig` (1800–2000). Today shows "Goal 1800–2000 · N to go", where N = 2000 − bar.
   The goal is reached when the passing bar is ≥ 2000. The readiness checklist stays as the milestone on the way.
 
+## Knight push (`config.KnightConfig`, `contests.py`; user decision 2026-12-17)
+**Why:** the user wants LeetCode's Knight badge quickly, without dropping interview prep. Their log showed that pace
+and contests were the gap, not difficulty. So the push adds volume, timing and contests, and leaves the band rules alone.
+- **Batch** (`PUSH_BATCH`, sized for ~2 h 15 a day): 1 focus + 1 tail + 1 contest problem + 3 re-solves.
+  - **3 re-solves, not 2 (user decision 2026-12-19):** the queue grew faster than 2 a batch cleared it (4 weeks: 16
+    misses in, 9 cleared; 37 due), so the 30-day archive was shelving lessons. +15 min a day. The simulation
+    tables below were run with 2.
+  - The **contest slot** draws evenly (no big-tech heat) from the top 100 points of the band. Real contest ratings
+    only, no estimates. Number theory and combinatorics are allowed there and nowhere else. They're ~3–4% of problems
+    rated 1600–1900, so they show up rarely.
+  - Nothing fits → the slot becomes a tail slot, with a note.
+- **Why the top of the band and not above it:** the plan was band top to +100 (1750–1850). `tools/simulate.py`
+  (3 problems a day, 120 days, 60 paired seeds) compared readiness gains with the 4 + 2 batch:
+
+  | Contest slot | Learner starts at 1500 | 1600 | 1700 |
+  |---|---|---|---|
+  | 1750–1850 (planned) | −0.49 ± 0.08 | −0.16 ± 0.08 | +0.23 ± 0.09 |
+  | **1650–1750 (used)** | +0.41 ± 0.06 | +0.33 ± 0.08 | +0.29 ± 0.09 |
+  | no contest slot, 1 focus + 2 tail | +0.38 ± 0.07 | +0.38 ± 0.08 | +0.26 ± 0.10 |
+
+  Values are percentage points ± standard error. The gain comes from the smaller, more varied batch; the contest slot
+  itself is neutral on readiness. The learner model is invented and has no clock, so it says nothing about contest
+  speed. Problems far above a learner's level teach almost nothing in it **by construction**.
+- **Re-solve order:** replaced on 2026-12-19 by value triage (`queue.triage`, see *`queue.py`*). Unsolved contest
+  questions still come first.
+- **Contest log** (`data/contests.json`, git-ignored): date, name, live/virtual, rating after, and per question the link,
+  solved, minutes, wrong attempts and reason.
+  - The first unsolved question is due the next day (a `build_queue` seed with source `contest`). Its link is
+    required. A log entry on or after the contest date takes over from the seed; an older one doesn't.
+  - Linked questions are marked served, so they never return as new problems, even if the contest is deleted.
+  - Contest results **don't** change pattern ratings, the band or readiness: fresh questions have no published rating.
+    Logging the re-solve afterwards counts like any other `redo`.
+  - Invalid input or an unreadable file → 422, and nothing is written.
+- **Today** shows the rating against `target_rating` and a reminder after `remind_days` without a live contest.
+  **1850 is approximate:** Knight is the top 25% of contest ratings, so the cutoff moves.
+- **Log form:** minutes are required for new problems (`core`/`stretch`), not for re-solves, edits or the API.
+- **Turn it off:** `KnightConfig.enabled = False` restores the 6-problem batch and the old re-solve order.
+
 ## `skill.py` — pattern ratings (replaces "graduated")
 **Why:** the old rule A marked a pattern `graduated` once and never looked at it again. The app is meant to be
 continuous, so every pattern now has a rating that rises and falls with your results (user decision 2026-12-07).
@@ -139,8 +175,17 @@ continuous, so every pattern now has a rating that rises and falls with your res
 | prior | `w0` = 2 pseudo-attempts scoring 0.5 at `R0` = band low: a pattern with little data stays near the floor |
 
 The left side decreases in `S`, so the root is unique; bisection over [600, 3600]. An entry counts for every
-pattern its topics map to (`Mock` is not a pattern).
+pattern its topics map to.
 - **Passing** = rating ≥ band top **and** ≥ 5 attempts. **Gap** = band top − rating.
+- **P(solve) fit** (`skill.fit_solve_offset`, `solve_samples`; user decision 2026-12-19): the pattern rating
+  predicts a *clean* solve, while δ says how much likelier *any* solve is: P(solve) = E(S + δ, R).
+  - **Fit:** penalized maximum likelihood on live, rated new problems (`core`/`stretch` since the baseline;
+    history is failure-biased). S is the weakest of the entry's rated patterns.
+  - **Prior:** 20 pseudo-attempts at δ0 = 100, clamped to [0, 250], grid search in 1-point steps.
+  - **Limitation:** S is today's rating, not the one at attempt time (an in-sample fit).
+  - **Real data, 2026-12-19:** δ = 118 from 8 problems, mostly prior. Those 8 were solved 75% of the time,
+    a median 18 *below* their pattern rating, so the old picker was serving easier than the 50% target.
+  - **Where it shows:** Progress, behind the Pattern ratings `why`.
 - **UI state:** passing (green) · near = within 100 of the bar (amber) · below (red) · probe = < 5 attempts (grey).
 - **History is included at half weight** (user choice), even though it's failure-biased; recency decay fades it out.
 
@@ -216,6 +261,25 @@ then replays each problem's attempts oldest first:
   When it has one, the log wins. Malformed seed items are skipped.
 - **Order:** due date, then most misses, then slug. `due_items(queue, today)` returns items with due ≤ today.
   Spacing is set in `config.QueueConfig.intervals_days`.
+- **Triage (user decision 2026-12-19).** The queue grew faster than 2 re-solves a batch could clear it: on
+  2026-12-19 there were 41 queued, 35 stuck at stage 0, and the oldest was due 2026-11-08.
+  - **Bug chain:** a *solved* miss tagged `bugs` (the idea was right, only the execution slipped) uses
+    `intervals_bugs` = (7,). One clean re-solve after 7 days converts it. An unsolved `bugs` miss keeps the full
+    chain. `QueueItem.chain` says which.
+  - **Value** (`queue.value`): big-tech boost × (1 + weakest pattern gap / 100) × 1.5 if the lesson is at most
+    7 days old × reason factor (pattern/state 1.3, slow 1.1, bugs 1.0).
+  - **Order** (`queue.triage`): unsolved contest questions first, then value, highest first. This replaces
+    `push_order`.
+  - **Archive** (`queue.to_archive`): a due item at least 30 days overdue *and* worth less than the median due item
+    moves to `state.archived` when a batch is made.
+    - Contest questions are never archived.
+    - Archived items are kept, not deleted, and never served as new.
+    - An item comes back when its pattern becomes the focus.
+    - Progress lists them behind the re-solve `why`.
+  - **Effect on real data (2026-12-19):**
+    - 4 items moved to the bug chain and 3 were archived, so 37 due became 34 active.
+    - Over the last 4 weeks, 16 misses came in and 9 clean re-solves went out, so the queue still grows.
+    - Archiving is the safety valve; `tools/diagnose.py` tracks the flow.
 - **Real data (2026-12-07):** 36 queued, 29 due. The backlog is expected because most of the history is unconverted
   misses. Batches (milestone 5) surface only a few due items per day, most overdue first.
 
@@ -223,12 +287,35 @@ then replays each problem's attempts oldest first:
 `generate_batch(state, entries, index, due, rng, tags, coach, focus_picker)` is pure and deterministic per rng.
 It returns `Batch.items` (public: title, rating, url, resolve flag only — **never a topic**) plus `served`
 (slug → focus/tail/resolve, kept server-side).
-- **Shape** (`config.BatchConfig`): 6 new problems = 4 focus + 2 tail, plus up to 2 due re-solves
+- **Shape while the Knight push is on** (`config.PUSH_BATCH`, see *Knight push*): 3 new problems = 1 focus + 1 tail +
+  1 contest, plus up to 3 due re-solves (2 before 2026-12-19).
+- **Default shape** (`config.BATCH`): 6 new problems = 4 focus + 2 tail, plus up to 2 due re-solves
   (most overdue first) listed on top. New problems are shuffled, so their position doesn't reveal the slot.
-- **Difficulty:** focus slots come from the focus pattern's **own level** `[S, S+100]` (`skill.py`), which may sit
-  below the band for a weak pattern (this replaces the stuck guard). Tail slots stay in `[low, high]`, and the 1 probe
-  slot `[high−25, high]` is a tail slot (a cross-pattern readiness check). Each pick comes from the top 70 of its
-  window with probability 0.7.
+- **Difficulty (`BatchConfig.targeting = "solve"`, user decision 2026-12-19):** every focus, tail, weakness and
+  maintenance pick aims at a **predicted solve chance of 50%** (`target_solve`).
+  - **Prediction:** P(solve) = E(S + δ, R).
+    - S is the focus rating for focus slots, and the problem's **own** weakest pattern rating for the others
+      (the band midpoint when its pattern is unknown).
+    - δ is fitted to your results (*P(solve) fit* below).
+  - **Weight:** big-tech boost × exp(−((R − R*)/50)²), with R* = S + δ + 400·log10(1/0.5 − 1) = S + δ.
+    Candidates further than about 3σ from R* are skipped.
+  - **Unchanged:** the weakness slot keeps its window (`coverage.weakness_target`, easier on purpose); probes and
+    contest slots keep their band-top windows.
+  - **Batch notes:** they give the predicted solve chance and the week's source mix.
+  - **Legacy `targeting = "edge"`:** the previous picker. Focus slots came from `[S, S+100]` and tail slots from the
+    band, with 70% of picks from the top 70 of the window. It's kept only so `tools/simulate.py` can compare
+    against it.
+- **Sources (`BatchConfig.source_mix`, user decision 2026-12-19):** per rolling 7 days, about 50% `big_tech`,
+  25% `contest` and 25% `report`.
+  - **Definitions** (`batch.source_of`):
+    - `report`: asked in a mined LeetCode Discuss interview report
+    - `big_tech`: on the company-frequency lists, or rating-estimated
+    - `contest`: a real contest rating, on neither list
+  - **Picking:** each pick comes from the most under-quota source with a candidate near its target. An empty source
+    falls through to the next. Contest slots count as `contest`.
+  - **Storage:** sources and dates are stored in `state.served_src`.
+  - **Why:** before this, practically every pick came from the big-tech lists (630 of the 835 problems in
+    1550–1850, boosted up to 4×), and the user wanted variety.
 - **Tail weighting:** 1 + asked-topic frequency, ×2 for patterns that aren't passing (re-tests decayed or untested ones).
 - **Heat boost:** every focus and tail draw is also weighted × `heat.boost(slug)` (1 to 4), so big tech's recent asks
   win at equal rating. The dataset's topics fill in tags the tag cache lacks (the cache wins).
@@ -251,11 +338,15 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## API (`app/main.py` → `app/service.py`)
 | Method | Path | Does |
 |---|---|---|
-| GET | `/api/today` | band, decision message, focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, readiness X/5 |
-| GET | `/api/progress` | pattern ratings (`rating`, `attempts`, `fail_rate`, `state`, `priority`; weakest first), `bar`, `focus`, buckets (live and history), trailing rate, histories, recent 10, queue |
+| GET | `/api/today` | band, decision message (`band_message`) and its short form (`band_headline`), focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, `resolves_per_batch` (the batch config's `max_resolves`), readiness X/4, `knight` (contest summary incl. `history`) |
+| GET | `/api/progress` | pattern ratings (`rating`, `attempts`, `fail_rate`, `state`, `priority`; weakest first), `bar`, `focus`, buckets (live and history), trailing rate, histories, recent 10, queue (due items in triage order, then not-yet-due), `archived` re-solves, `solve_model` (`delta`, `n`) |
+| GET | `/api/progress/history` | `{readiness: [{date, value, attempts}]}`: expected readiness replayed weekly |
 | GET / POST | `/api/batch` | current batch with per-item `done`, `done_count`, `complete` / generate a new one (`?seed=` for determinism). **409** while the current batch has unlogged problems (`?force=true` overrides; API only). |
 | GET / POST | `/api/entries` | list (newest first) / add. The server sets `id`, `ts`, and defaults (`date`=today, cap 30, …); `rating`/`url` come from zerotrac when the name resolves. |
 | PUT / DELETE | `/api/entries/{id}` | edit (editable fields only) / delete. 404 for an unknown id. |
+| GET / POST | `/api/contests` | Knight summary (incl. `history`: `[{date, rating}]` per live contest with a rating, oldest first) + contest history / log a contest |
+| PUT | `/api/contests/{id}/rating` | set the rating once LeetCode publishes it. 404 for an unknown id. |
+| DELETE | `/api/contests/{id}` | remove a contest and its queued question. 404 for an unknown id. |
 | POST | `/api/import` | merge an updated `lc-log.json` copy (de-dupe by id, incoming wins). The baseline is kept. |
 
 - **Errors:** `StoreError` → 422 with a message; nothing is written. Unknown fields are rejected.
@@ -268,17 +359,39 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## UI (`static/`)
 Follows ui_prompt.md: one 640px column, system font, light/dark via `prefers-color-scheme`, and color used only for
 status. Each screen has one primary action.
-- **Today:** band and decision line, focus with `rating → bar` and why it was chosen, due count, then
-  **Start today's batch**, or **Continue batch · x/N logged** while one is open.
+- **Less text (user decision 2026-12-19):** the user found the screens wordy. Each line now shows one short fact;
+  the explanation sits behind a collapsed toggle (`why(...)` in `app.js`, or `more(label, ...)` for a standalone
+  line such as the batch "notes"). Nothing was removed, only folded. The band uses `BandDecision.headline`
+  (`46% solve rate · need 50%`, `collecting data · 4/15`, `Raised to …`, `Lowered to …`); the full
+  `message` stays for the toggle, the save notice and the markdown tracker.
+- **Colour (2026-12-19):** the accent is warm orange (`#c2410c` light, `#fb923c` dark; dark buttons use dark text
+  for contrast), replacing blue. The "near" status became yellow (`#a16207` text, `#eab308` bar fill) so it never
+  reads as the accent.
+- **Today:** band and its headline, focus `rating → bar`, readiness X/4 and ≈ clean %, Knight with a sparkline
+  (2+ rated live contests), due count, then **Start today's batch**, or **Continue batch · x/N logged** while one
+  is open.
 - **Batch:** title · rating · LeetCode link. A re-solve marker is the only label. A **Log** link prefills the Log form
   (kind `redo` for re-solves); once logged, the row is struck through as "✓ logged". After saving, *Back to batch*
   returns here.
 - **Log:** the structured form, primary action **Save**. M7 adds the free-text box on top.
 - **Progress:** read-only.
-  - pattern rating chips (`label · rating`, colored by state, focus outlined), weakest for interviews first
+  - **Activity** heatmap: the last 16 weeks (Monday-first columns), 5-step accent ramp by entries a day; built
+    client-side from `/api/entries`. It makes gaps in practice visible.
+  - pattern rating **bars**: sorted by rating, coloured by state, a dashed marker at the bar, focus in bold; the axis
+    runs from 50 under the weakest (not below 1400) to 100 over the bar or the best pattern
   - weakness buckets (live, or history when there are no live entries yet)
   - trailing rate, band history, the first 10 of the queue, recent 10
   - a link to **Entries** (edit/delete)
+  - **Over time** charts, then a collapsed **Data** section (history import, topic tags)
+    - Over time = expected readiness %, replayed weekly from the log (`GET /api/progress/history` →
+      `{readiness: [{date, value, attempts}]}`, `Coach.readiness_history`). Early points use today's data, so they
+      are approximate. (The mock score charts were removed 2026-12-19.)
+- **Charts (`charts.js`, inline SVG, no library; user: "not stick graphs"):** monotone cubic curves (Fritsch–Carlson,
+  so a curve never shows a peak or dip the data doesn't have). One series → soft area fill and its latest value at
+  the line's end; several series → lines without fill. Hover: a crosshair snaps to the nearest
+  date and one tooltip lists every series. A "Table" toggle keeps the numbers readable without hovering.
+  - **Contest page:** rating after each live contest, with a dashed "Knight ~target" line; under 2 rated contests,
+    a one-line placeholder instead.
 - **Safety:** all data is inserted with `textContent`, never `innerHTML`, because notes are free text.
 - **Dates:** the log form defaults to the *local* date. `toISOString()` would give the UTC date and mis-date evening solves.
 
@@ -493,8 +606,21 @@ This turns that goal into one number, and focus picks the pattern that raises it
   - The focus line says "raises your expected clean rate on recent big-tech questions the most (+N points)".
 - **Config:** `ExpectedConfig` (`low` 1600, `high` 2000, `uncovered_factor` 0.7, `step` 100).
 
+## Coach loop: fit → aim → review (2026-12-19)
+- **Fit:** every batch refits δ (P(solve)) and the pattern ratings from your log.
+- **Aim:** new problems target a 50% predicted solve chance across a 50/25/25 source mix. Re-solves go by value.
+- **Review** (`.venv/bin/python -m tools.diagnose`, read-only, weekly and at the 6-contest checkpoint):
+  - δ and its sample size
+  - calibration (predicted vs actual solve rate)
+  - solve rate by slot and by source
+  - the median rating offset of new problems
+  - re-solve flow (misses in vs clean re-solves out, last 4 weeks)
+- **When to act:** if the actual solve rate stays outside 40–60% over 15+ problems, or calibration is off by more
+  than 10 points, the model is wrong. Report it, don't hand-tune it.
+
 ## Simulation (`tools/simulate.py`) — does it work?
-`.venv/bin/python tools/simulate.py [days] [seeds]` needs the real data files.
+`.venv/bin/python -m tools.simulate [days] [seeds] [per_day] [strategy ...]` needs the real data files. `coach_push` is
+the Knight-push batch (results in *Knight push*).
 - **Setup:** a synthetic learner with a **hidden** skill per subpattern (start 1500 ± 80) solves 6 problems a day.
   - Estimated problems have a true rating = estimate + N(0, 130), the measured error. The coach only sees the
     estimate.
@@ -523,87 +649,46 @@ This turns that goal into one number, and focus picks the pattern that raises it
     practised.
     - Part of that is the weakness slot's deliberately easier recognition reps.
     - The rest isn't diagnosed. Suspects are thinned-out edge pools and focus on low subpatterns.
+- **Re-run 2026-12-19 (the real routine):**
+  - **What changed in the simulator:**
+    - Coach strategies make **one batch a day**: 3 new + up to 2 due re-solves from the app's own queue (results
+      below predate the 2026-12-19 change to 3).
+    - A re-solve is an attempt at the problem's rating − 150 (familiarity), and it refreshes the subpattern.
+    - The learner's P(solved) = E(θ + 100, R), the app's prior, instead of +150. The user's live log has only
+      8 rated new problems.
+    - `SIM_LEARNER_DELTA` varies it. Paired differences are printed with standard errors.
+  - **Results (30 seeds, 120 days, 5 problems a day):**
+
+    | Strategy | Day 60 | Day 120 | vs current, day 120 |
+    |---|---|---|---|
+    | current engine (`coach_push`: edge, no mix, most overdue first) | 25.9% | 30.1% | — |
+    | **new engine** (`coach_v2`: solve targeting 55%, source mix, triage) | 25.8% | 30.3% | +0.18 ± 0.15 |
+    | new engine without the source mix | 25.9% | 30.4% | +0.31 ± 0.16 |
+    | random hot problems | 23.2% | 25.0% | −5.08 ± 0.14 |
+    | random hot at your true level (oracle) | 25.8% | 25.4% | −4.66 ± 0.15 |
+  - **Readings:**
+    - **Coach vs random:** in the real routine (re-solves included), both coach versions beat random hot problems
+      by about 5 points. The earlier "random catches up" result came from 6 new a day with no re-solves.
+    - **New vs current: no measurable difference.** It misses the plan's "> 2 SE" bar at learner δ = 40, 100 and
+      160 alike (day 120: −0.23 ± 0.14, +0.18 ± 0.15, +0.24 ± 0.15).
+    - **Shipped anyway, by the user's choice:** equal in simulation, it adapts δ to the real user, and it enables
+      the source mix.
+    - **Target sweep:** 0.45, 0.5 and 0.55 tie (30.3% each at day 120). 0.6 gives 29.9% and 0.7 gives 29.1%.
+      Default 0.5.
+    - **Source mix:** costs about 0.1 point, within noise.
+    - **`focus_share`:** sweeping it is meaningless in the push batch: 2 non-contest slots always round to
+      1 focus slot.
+  - **Simulator limit:** learning per attempt is a wide bump around θ + 50 (σ 150), so aiming ±50 differently
+    barely changes the result. The simulator can't tell close aims apart.
 - **Limits:**
   - The learner model is made up. Only the ordering of the strategies is meaningful, not the absolute numbers.
   - The coach serves problems ~+106 above the true level at the start. Its pattern ratings start at the band
     floor and only learn the real level from your results.
-## Mock interviews (`mock.py`, `mock_service.py`, `reports.py`, `lcdataset.py`, `runner.py`, `speech.py`)
-User decisions 2026-12-08:
-- **Cadence:** 2 mocks per week, **optional** (a suggestion, never a requirement; a week can be skipped). Mocks done
-  with a person count too.
-- **Rubric:** the standard big-tech rubric (`docs/mock_rubric.md`).
-- **Speech:** local Whisper; audio never leaves the Mac.
-- **Phases:** structured.
-- **Language:** Python.
-- **Code:** never run during the mock, like a real round. Hidden tests run after submit, only for the report.
-- **Problems:** real past interview questions plus their follow-ups. They come from company frequency, boosted by
-  recent interview reports.
-- **Company:** optional; one company can be chosen, otherwise all big tech.
-
-**Flow** (page `#mock`, `static/mock.js`; ≈ 45 min, `MockConfig.minutes`):
-1. **Start.** `POST /api/mock/start {company}`: the problem is picked (below), the statement shown, the interviewer
-   intro read aloud by the browser's `speechSynthesis`, and the timer started.
-2. **Clarify.** Push-to-talk clips go to `/clip?purpose=clarify` and are transcribed by Whisper. The CLI
-   interviewer answers with facts about the problem, never hints (`llm.interviewer_reply`), and the answer is spoken.
-3. **Solve.** *I'm ready* (`/begin`) starts the recording. MediaRecorder uploads 10 s chunks to `/chunk`. A page
-   reload starts a new recording *part* stamped with the mock time, so earlier audio stays intact and timestamps
-   stay right. The code is snapshotted every 30 s (`/snapshot`) and saved in localStorage. *Submit* or the timer
-   ends the phase (`/submit`).
-4. **Follow-ups.** There are `MockConfig.followups` (2) spoken questions (`llm.mock_followups`). Sources, in order:
-   follow-ups reported in real interviews for this problem (that company's first), the standard follow-ups Claude
-   knows, then the app's data (sibling subpatterns, LeetCode similar questions, your uncovered key subpatterns).
-   You answer by push-to-talk.
-5. **Report** (`/finish`, background, about 1–3 min; the page polls `GET /api/mock/<id>`):
-   - Whisper transcribes the parts, then the audio is deleted (`keep_audio` False).
-   - Hidden tests run, and local **signals** are measured: first code, silences ≥ 60 s, talk share, solve time.
-   - `llm.score_mock` scores the 4 axes 1–4. Each axis needs quoted evidence, and the measured facts can't be
-     contradicted.
-   - The verdict is computed locally from the rubric thresholds (`mock.verdict`).
-   - *Log this mock* prefills the Log: topic `Mock` + the subpattern; solved = all tests pass; reason = the CLI's
-     fail reason.
-
-**Problem choice** (`mock.choose_problem`, candidates from `MockMixin._mock_candidates`):
-- **Pool:** the same problems batches draw from: every rated problem big tech asked (heat) or that an interview
-  report names. That includes **premium** problems (the user has LeetCode Premium) and **design** problems.
-  - Until 2026-12-08 the pool was limited to LeetCodeDataset, which silently dropped 14.3% of the in-band
-    interview weight: 8.4% design (LRU Cache, Find Median from Data Stream, Serialize/Deserialize, …) and 2.5%
-    premium.
-- **Excluded:**
-  - problems already attempted, served, imported, or used in a finished mock (an abandoned mock frees its problem)
-  - problems that aren't interview-class
-- **Difficulty:** MEDIUM, or HARD once the band top is ≥ 1850.
-- **Rating:** inside the band; it widens by 100 twice if empty.
-- **Patterns:** none from the last 4 finished mocks. An unclassified past mock blocks nothing.
-- **Weight:** heat × 2 if reported in the last 180 days × 2 if the pattern isn't passing × 2 if the subpattern is
-  an uncovered key one.
-  - Heat covers all big tech, or only the chosen company (`heat.compute` with that one company).
-  - Reports also count only that company's when one is chosen.
-- **Measured 2026-12-08:** about 1,730 candidates. 6–8% of picks fall outside the dataset and 3–6% are premium.
-
-**Statement and tests by problem:**
-- **In LeetCodeDataset** (`lcdataset.py`, `data/lc_dataset.json`, 37 MB, git-ignored): the statement, the Python
-  starter and verified hidden tests.
-  - **Source:** [newfacade/LeetCodeDataset](https://huggingface.co/datasets/newfacade/LeetCodeDataset)
-    (Apache-2.0): 2,869 problems up to 2025-03. We keep ≤ 60 asserts.
-  - **Covers:** 85.7% of the in-band heat, but no design problems.
-  - **Setup:** `python -m app.lcdataset`. It's optional: without it, mocks run with no hidden tests.
-  - **Check:** all 150 sampled references pass their own asserts. Their headers import `sortedcontainers`.
-- **Otherwise** (`statement.py`): LeetCode's public `question(titleSlug){content codeSnippets}` supplies the
-  statement (HTML → text) and the python3 starter.
-  - **Premium:** returns nothing without a login, and the session cookie is never stored or sent. The Mock page
-    links to the problem for you to read on LeetCode, and every CLI prompt names the exact problem for Claude to
-    recall (`MockMixin._cli_statement`).
-- **No hidden tests:** the report says so, and `score_mock` is told to judge correctness by reading the code
-  (trace the examples and edge cases, never assume it passes). The log prefill then follows Claude's fail reason.
-
-**Mocks with a person** (`POST /api/mock/human`, `mock.human_record`; user, 2026-12-08):
-- **Recorded:** date, company, problem (title, link), the interviewer's optional 1–4 scores per axis, their verdict
-  (computed from the scores when all 4 are given and no verdict is) and notes.
-- **Effect:** saved like an AI mock (`kind: "human"`), so it counts toward the weekly mocks, the history and the
-  score graph. Naming a problem offers a log prefill with the `Mock` topic.
-- **Skip a week:** `POST /api/mock/skip-week` (`data/mocks/skipped_weeks.json`) hides that ISO week's suggestion.
-
-**Interview reports** (`reports.py`, `data/interview_reports.json`):
+## Interview reports (`reports.py`, `data/interview_reports.json`)
+**Why:** batches draw 25% of their new problems from questions people report being asked
+(`BatchConfig.source_mix` "report", `batch.source_of`, `Coach._report_slugs`). The company-frequency lists say what
+a company asks; the reports add what was asked recently, by round. They were first mined for mock interviews
+(2026-12-08); the report source outlived them.
 - **Source:** LeetCode Discuss (`ugcArticleDiscussionArticles`, newest first). One listing caps at 3,000 posts, so
   the miner reads:
   - the `interview` tag (≈ 7.5 months back);
@@ -614,7 +699,8 @@ User decisions 2026-12-08:
   tags or title.
 - **Content:** each post (≤ 4,000 chars) is fetched at 1 request/s.
 - **Extraction:** `llm.extract_reports` reads chunks of 8 and returns per post the coding problems asked, the
-  LeetCode slug only when confident (checked against the catalog), and the reported follow-ups.
+  LeetCode slug only when confident (checked against the catalog), the round (oa / phone / onsite) and the
+  reported follow-ups. Follow-ups are still stored but nothing reads them since mocks were removed.
 - **Refresh:** weekly at server start, or whenever extraction is unfinished (`LC_AUTO_REPORTS=0` turns it off;
   `POST /api/reports/mine` by hand). Each listing stops at its first page that has stored posts and nothing new.
 - **Saving:** merges into the file as it is on disk, so the app's job and a manual run can't erase each other's
@@ -626,8 +712,9 @@ User decisions 2026-12-08:
   `python -m app.reports` in the foreground, Ctrl-C safe) picks up exactly those.
 - **Finished (2026-12-09):** the first full extraction was paused at 1,268 of 2,034 posts on 2026-12-08, then
   resumed by `./run.sh` and completed: all 2,035 posts read.
-- **Quality** (`reports.quality`, on the Mock page): posts, posts read, coding questions, matched to LeetCode,
-  distinct problems, posts with follow-ups, per company.
+- **Quality** (`reports.quality`; `POST /api/reports/mine` returns it, `python -m app.reports` prints it): posts,
+  posts read, coding questions, matched to LeetCode, distinct problems, posts with follow-ups, per company.
+  No page shows it since the Mock page was removed.
 - **2026-12-09 (all 2,035 posts read):** 12 months of posts (Amazon 574, Google 526, Microsoft 290, Salesforce
   179, …).
   - 596 posts (29%) contain a coding question, 1,503 questions in all.
@@ -635,177 +722,22 @@ User decisions 2026-12-08:
   - 316 questions come with follow-ups.
   - Most of the other posts are OA prep, chances or behavioral rounds.
   - At 1,268 posts the numbers were 407 posts, 1,039 questions, 400 matched (226 distinct) and 217 with follow-ups.
-- **OOD pass (2026-12-09):** 281 posts mention an LLD/OOD round, all read.
-  - 179 OOD questions; 49 match a bank problem.
-  - 47 come with follow-ups.
+- **OOD pass:** removed 2026-12-19 with the mocks. Old files may still hold an `lld` key per post; it is never read.
 
-**Runner** (`runner.run_asserts`):
-- **How it runs:** the dataset header, then your code, then `candidate = eval(entry)`, then each assert with its own
-  `setitimer` timeout (10 s, `MockConfig.test_timeout`; 120 s in total).
-- **Process:** a `python3 -I` process with no environment variables, in a fresh temp dir.
-- **Results:** written to an unguessable file there, not stdout, so a solution's prints can't forge a pass.
-- **Timeout:** the per-test timeout is a `BaseException`, so a solution's `except Exception` can't swallow it.
-- **Limits:** this guards against hangs and accidents, but it is **not** a security sandbox. Only your own code and
-  the dataset's code run.
-- **Older path:** `run_tests` (JSON args + `ListNode`/`TreeNode` conversion) remains for problems without asserts.
+## Mock interviews (removed 2026-12-19)
+**What was removed:** voice coding mocks and OOD / low-level design mocks (`mock.py`, `mock_service.py`), local
+speech-to-text (`speech.py`, whisper.cpp), the hidden-test runner (`runner.py`), the LeetCodeDataset and LLD bank
+loaders (`lcdataset.py`, `lld.py`), the statement fetcher (`statement.py`), the Mock page (`static/mock.js`),
+`/api/mock/*`, `MockConfig`, the rubrics (`docs/mock_rubric.md`, `docs/ood_rubric.md`), the mock score charts, the
+"Timed mock" checkbox and the `Mock` meta topic, and readiness criterion 5.
 
-**Speech** (`speech.py`):
-- **Pipeline:** `ffmpeg` (webm → 16 kHz mono wav), then `whisper-cli -m data/models/ggml-small.en.bin -oj`, giving
-  timestamped segments.
-- **Setup:** `brew install whisper-cpp`, then `python -m app.speech --install-model` (466 MB). The Mock page lists
-  whatever is missing (Whisper, model, dataset, CLI) and won't start until it's there.
-- **Model choice:** `small.en` over `base.en`, for better recognition of technical words.
+**Why:** user decision: the app's scope is LeetCode only: generate a batch, solve it, log it, plus 2 logged contests
+a week, aimed at Knight and at clearing OAs and coding interviews.
 
-**Storage:** `data/mocks/<id>/mock.json` (git-ignored) holds the problem, Q&A, snapshots, transcript, follow-ups
-and report. The reference solution and asserts are never sent to the browser (`mock.public`). Ids are generated
-server-side and checked, so a path can't escape the folder.
-
-**Twice a week** (`mock.due`): a mock is due when fewer than 2 are finished this ISO week and the last one is ≥ 2
-days old. Today shows a card (`static/charts.js`).
-
-**Progress graphs** (`GET /api/progress/history`, `static/charts.js`, inline SVG):
-- **Readiness %:** expected readiness replayed weekly. Each point uses only the attempts logged by that date, with
-  that date as "today". Imports, the heat/estimate data and the band are today's, so early points are approximate.
-- **Mock scores:** the 4 rubric axes per finished mock.
-- **Accessibility:** a legend plus a table view for each chart. The colors are dataviz reference slots 1–4,
-  validated for light and dark mode.
-
-**Limits:**
-- Interviewer replies take about 10–20 s (one CLI call), so there are no interruptions mid-solve.
-- Rubric scores are Claude's judgement anchored to quoted evidence; tests and timings are facts.
-- Whisper can mishear code terms, so the transcript is shown with the report.
-- Mock scores don't move ratings until you log the mock.
-
-**Review (2026-12-08): failure modes found and fixed**, each with a regression test that fails on the old code:
-- **Readiness graph:** the replay swapped the shared clock, so a request served meanwhile saw a past date. It now
-  passes `today` explicitly through `_state`, `_evaluate` and `_coverage`.
-- **Logging a mock:** the free-text parse dropped the `Mock` topic, so readiness criterion 5 never counted a mock.
-  The mock prefill now opens the form directly, and `parse_free_text` keeps meta topics.
-- **Stuck scoring:** a server restart mid-scoring left the mock in "scoring" forever, blocking new mocks. The next
-  poll now resumes it.
-- **Recording overlaps:** the solve recording heard push-to-talk questions twice and the interviewer's spoken
-  replies. Those windows are now dropped, talk share counts overlapping speech once, and only the candidate's speech
-  counts.
-- **Clips:** start times were their arrival time; they're now corrected. Clips are only accepted in their phase.
-- **Runner:** see Runner above (timeouts can't be swallowed, results can't be forged).
-- **Log prefill without tests:** it said "unsolved, bugs"; it now follows Claude's verdict.
-- **UI:** the timer and a click could both submit.
-
-## OOD / low-level design mocks (`lld.py`, `mock.py`, `mock_service.py`, `reports.py`)
-**Why (user, 2026-12-08):** some loops include an object-oriented design (LLD / "machine coding") round, Amazon
-most of all. 281 of 2,034 mined Discuss posts mention one: Amazon 113, Microsoft 46, Salesforce 44, Uber 23,
-Google 21.
-
-**Decisions (user):**
-- You write Python classes. Nothing runs, and the code is parsed for facts.
-- 1 OOD mock a week, optional and separate from the 2 coding mocks.
-- Optional company, local Whisper, and human mocks count, as with coding mocks.
-
-**Reuse:** mock records get `type: "coding" | "ood"`. A record without `type` is coding. The voice pipeline is
-shared unchanged: push-to-talk clips, solve-recording parts, quiet windows, snapshots, follow-ups, scoring resume,
-human mocks and history.
-
-**Problem bank (`lld.py`):**
-- **Source:** [ashishps1/awesome-low-level-design](https://github.com/ashishps1/awesome-low-level-design).
-- **Licence:** **GPL-3.0**, so it is downloaded at runtime into git-ignored `data/lld_bank.json` and never
-  committed or redistributed, the same rule as `company_freq.json`.
-- **Fetch:** one GitHub API call (the recursive git tree) plus raw downloads, which the 60-requests-per-hour
-  unauthenticated limit doesn't count.
-- **Parsing:** each `problems/*.md` gives the title, the "Requirements" list (the interviewer's hidden spec), the
-  class breakdown, the patterns used and its Python solution, linked from "Python Implementation". The solution is
-  concatenated with demo files last and capped at 12,000 chars; it is the reference design.
-- **Bad input:** a problem without requirements is skipped, and one bad file never sinks the bank.
-- **When it runs:** `bootstrap` builds the bank when it's missing. `python -m app.lld --force` rebuilds it.
-- **Count:** 33 problems (2026-12-08). 2 have no Python reference.
-
-**OOD questions from interview reports (`reports.py` second pass, `llm.extract_lld_reports`):**
-- **Which posts:** those matching `LLD_RE` (LLD, low-level design, OOD, object-oriented design, machine coding,
-  "design a … system/lot/game…").
-- **What it records:** per post, `lld: [{title, bank_id, requirements, follow_ups, round}]`. `lld: null` means the
-  post hasn't been read yet, and a bank id not in the bank becomes `""`.
-- **Checkpointing:** same as the coding pass: chunks of 8, saved per chunk, stops after 3 failed CLI calls in a row.
-- **Concurrent saves:** `_save` merges per result key (`RESULT_KEYS`), so a concurrent writer's older copy never
-  erases either pass.
-- **Quality:** `quality()` reports `lld` counts, shown on the Mock page.
-
-**Pick (`mock.ood_candidates`, `choose_ood`):**
-- **Candidates:** every bank problem, plus report questions outside the bank that are named in at least
-  `ood_min_reports` (2) reports. Titles are grouped by `norm_title`, which drops "design", "a", "system" and the
-  like.
-- **Weight:** 1 + the reports within 365 days, with reports from the last 180 days counting twice. When you pick a
-  company, only its reports count.
-- **Excluded:** problems from finished OOD mocks.
-- **Placeholders skipped:** titles like "LLD (problem not specified)" or "own project" are never candidates.
-- **Questions outside the bank:** Claude writes a hidden spec of 5–8 one-line requirements at start
-  (`llm.ood_spec`), grounded in the requirements the reports give. They have no reference design.
-- **Long bank specs:** two bank problems list a whole product (LinkedIn 17 requirements, one other 18, with scale and
-  real-time delivery). Specs longer than `ood_max_requirements` (8) are trimmed to a 50-minute core by
-  `llm.ood_trim`.
-  - Claude returns **indices** into the bank list, so it can only choose, never rewrite. The first live version
-    asked for copied text and Claude rewrote and expanded it.
-  - Fewer than 3 valid indices → the first 8 are used.
-
-**The round (`MockConfig.ood_minutes` = 50):**
-- **On screen:** only the one-line prompt, plus a note that the requirements are vague on purpose.
-- **Interviewer:** `llm.ood_interviewer_reply` gets the hidden spec. It answers only what was asked, never lists
-  requirements, and never suggests classes or patterns.
-- **Hidden from the browser:** `public()` hides `requirements` and `reference_design` until the mock is done.
-- **Follow-ups:** `llm.ood_followups` uses reported follow-ups first (the company's own first), then standard ones
-  (a new variant, concurrency, swapping a policy, persistence/API), referring to your class names.
-
-**Report (`_score_ood`):**
-- **Facts:** `mock.ood_facts` uses `ast` and runs nothing. It records whether the code parses (a syntax error is a
-  fact, not a crash), the classes with their bases, methods, abstract methods and enum flag, which other classes
-  each uses, and the line count. The usual timing signals are added (first code, talk share, silences).
-- **Scoring:** `llm.score_ood` scores 5 axes 1–4 by [`docs/ood_rubric.md`](ood_rubric.md): requirements, modeling,
-  design, code, communication. Each axis cites evidence.
-- **Requirement coverage:** each hidden requirement is marked covered, partial or missed. An invalid status is
-  stored as missed.
-- **Verdict:** `mock.verdict(scores, OOD_AXES)` uses the same thresholds as coding.
-- **Reference design:** revealed only now, as "one reference design". It is also given to the scorer for
-  calibration only.
-- **No log prefill:** an OOD round isn't a LeetCode problem, so it never counts toward coding readiness
-  criterion 5.
-
-**Cadence:**
-- `mock.due(..., kind)` counts each type separately: coding `per_week` = 2, OOD `ood_per_week` = 1. AI and human
-  mocks of that type both count.
-- **Skip weeks:** stored in the same file. Coding uses the bare ISO week, as before, and OOD uses `ood:<week>`.
-- **Today:** shows a card for each type that is due.
-- **Progress:** draws a separate OOD chart with 5 series. Palette slot 5 (magenta `#ee7fac` / `#e24d8b`) was
-  validated with slots 1–4 for adjacent pairs in both modes. In light mode some slots fall below 3:1 contrast, so
-  the legend and table view carry the values.
-
-**API:**
-- `POST /api/mock/start {"type": "ood"}`, `POST /api/mock/skip-week {"type": "ood"}`, and
-  `POST /api/mock/human {"type": "ood", …}`. An unknown type → 422.
-- `/api/mock/status` adds `due_ood`, `ood_minutes`, `ood_axes` and `ood_bank`.
-
-**Live check (2026-12-09, real CLI):**
-- **Interviewer:** answered "who are the users?" from the spec without listing it.
-- **Follow-ups:** referred to the submitted class names.
-- **Scoring:**
-  - a parking-lot sample with no exit/ticket flow and a 20-minute silence scored 2/3/2/3/2 → lean no hire,
-    with accurate per-requirement coverage;
-  - a deliberately wrong design (parking lot for a LinkedIn prompt) scored all 1s, and the summary named the
-    mismatch.
-- **Trim:** LinkedIn 17 → 8 core requirements, copied verbatim.
-
-**Limits:**
-- The bank's requirement lists are the author's, not any company's, and some are broader than a 50-minute round.
-  Coverage is judged against them anyway, so "missed" can mean "out of scope you agreed".
-- Report-only questions depend on the LLD extraction. Their hidden spec is Claude's, so it is less grounded than a
-  bank problem's.
-- Nothing runs, so code correctness is Claude's reading of it, anchored on the parse facts.
-
-**Tests:** `tests/test_lld.py` covers:
-- bank parsing and failure;
-- the LLD pass: filter, checkpoint, merge, quality;
-- candidate weighting and company filter, report-only grouping, exclusion;
-- `ood_facts` on valid code and on syntax errors;
-- per-type due and skip;
-- the full OOD flow with the spec hidden until done and no prefill;
-- the report-only spec, human OOD mocks, and the API.
+**Data:** nothing was lost: no mock was ever finished (`data/mocks` was empty) and no log entry had the `Mock` topic.
+A `Mock` topic typed into the log now maps to pattern `other`, like any unknown topic. The local files
+`data/models/` (Whisper, ~465 MB), `data/lc_dataset.json`, `data/lld_bank.json` and `data/mocks/` are no longer
+read and can be deleted. The design is in git history (before commit "Remove mock interviews").
 
 ## LeetCode history import (`lc_profile.py`)
 **Why (user, 2026-12-08):** the log only covers practice since the app. Earlier LeetCode solves show which patterns
@@ -943,12 +875,11 @@ Only live entries count. Thresholds are in `config.ReadinessConfig`.
 | 2 | Coverage | every core pattern for the band (`patterns.core_patterns`; 19, or 24 past 1800) is passing (rated ≥ band top, ≥ 5 attempts) |
 | 3 | Mixed recognition | ≥ 70% cold-clean over mixed-tail cold attempts in the window, with **≥ 10** of them |
 | 4 | Leaks | < 15% of in-window cold misses are execution/reading, with **≥ 10** cold attempts in the window |
-| 5 | Mocks | ≥ 5 clean entries with the `Mock` topic (the Log form's "Timed mock" checkbox) |
 
 - **Decision:** the minimum sample sizes in 3 and 4 are ours (the SPEC gives none). They follow decision_rules.md's
   "never decide on too little data".
-- **`Mock`** is a meta topic (`patterns.META_TOPICS`): it marks *how* an attempt was done, so pattern stats skip it.
-- **Display:** shown on Progress as a checklist with the current numbers and the target on hover. Today shows "X/5".
+- **Removed 2026-12-19:** criterion 5 (≥ 5 clean timed mocks) went with the mock feature: the app is LeetCode only.
+- **Display:** shown on Progress as a checklist with the current numbers and the target on hover. Today shows "X/4".
 
 ## Markdown mirror (`dashboard_md.py`)
 `data/lc-coach-log.md` is regenerated after every log, edit, delete, import or batch.
@@ -987,7 +918,6 @@ one command. It creates **only missing** files and never overwrites:
 | `zerotrac_ratings.json` | downloaded once from the public zerotrac dataset (`data.json`), converted to `[{rating, title, slug}]` |
 | `lc_catalog.json` | LeetCode problem list (`catalog.py`); re-downloaded when older than 30 days; failure only warns |
 | `company_freq.json` | big-tech frequencies blended from 2 GitHub repos (`heat.py`); re-downloaded when older than 30 days; failure only warns |
-| `lld_bank.json` | OOD problem bank (`lld.py`, GPL-3.0 source, local only); built once when missing; failure only warns (OOD mocks then use report questions) |
 - **External call:** one GET to `raw.githubusercontent.com` with a generic User-Agent; no user data is sent.
 - **Failure:** a failed download, or one with < 500 problems, stops `run.sh` with a clear message and writes no
   ratings file. Rerun when online.

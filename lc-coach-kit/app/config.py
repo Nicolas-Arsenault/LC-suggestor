@@ -72,6 +72,11 @@ class DataPaths:
         return self.data_dir / "current_batch.json"
 
     @property
+    def contests(self) -> Path:
+        """Logged LeetCode contests (app/contests.py, Knight push); git-ignored."""
+        return self.data_dir / "contests.json"
+
+    @property
     def company_freq(self) -> Path:
         """Big-tech company-frequency dataset (app/heat.py), downloaded by bootstrap; git-ignored."""
         return self.data_dir / "company_freq.json"
@@ -82,24 +87,9 @@ class DataPaths:
         return self.data_dir / "lc_catalog.json"
 
     @property
-    def lc_dataset(self) -> Path:
-        """LeetCodeDataset: statements + verified tests for mocks (app/lcdataset.py); git-ignored."""
-        return self.data_dir / "lc_dataset.json"
-
-    @property
-    def lld_bank(self) -> Path:
-        """OOD problem bank (app/lld.py; GPL-3.0 source, downloaded locally, git-ignored)."""
-        return self.data_dir / "lld_bank.json"
-
-    @property
     def interview_reports(self) -> Path:
         """Interview reports mined from LeetCode Discuss (app/reports.py); git-ignored."""
         return self.data_dir / "interview_reports.json"
-
-    @property
-    def mocks(self) -> Path:
-        """One folder per mock interview (app/mock.py); git-ignored."""
-        return self.data_dir / "mocks"
 
     @property
     def solved(self) -> Path:
@@ -168,6 +158,13 @@ class SkillConfig:
     near_margin: int = 100
     search_lo: float = 600.0
     search_hi: float = 3600.0
+    # P(solve) fitted to the user's own results (skill.fit_solve_offset, user decision 2026-12-19):
+    # P(solve) = E(S + δ, R). The pattern rating S predicts a CLEAN solve; δ says how much more likely
+    # any solve is. Prior δ0 = solve_delta_prior with solve_delta_prior_n pseudo-attempts (keeps the fit
+    # stable on ~60 problems); clamped to solve_delta_bounds.
+    solve_delta_prior: float = 100.0
+    solve_delta_prior_n: float = 20.0
+    solve_delta_bounds: tuple[float, float] = (0.0, 250.0)
 
 
 SKILL = SkillConfig()
@@ -223,6 +220,20 @@ class QueueConfig:
     """
 
     intervals_days: tuple[int, ...] = (3, 7, 16)
+    # Triage (user decision 2026-12-19: the queue grew faster than 2 re-solves a day could clear it).
+    # intervals_bugs: a solved miss tagged "bugs" (an execution slip, the idea was right) has its own
+    #   short chain: one clean re-solve after these days converts it.
+    # value = big-tech boost × (1 + pattern gap / gap_scale) × freshness (if the lesson is at most
+    #   fresh_days old) × reason_factor[last fail tag]. Highest value is re-solved first.
+    # archive_after_days: a due item at least this overdue whose value is below the median of the due
+    #   items is archived (kept, not served) until its pattern becomes the focus.
+    intervals_bugs: tuple[int, ...] = (7,)
+    gap_scale: float = 100.0
+    fresh_days: int = 7
+    freshness: float = 1.5
+    reason_factor: tuple[tuple[str, float], ...] = (("pattern", 1.3), ("state", 1.3), ("slow", 1.1),
+                                                     ("bugs", 1.0), ("", 1.0))
+    archive_after_days: int = 30
 
 
 QUEUE = QueueConfig()
@@ -239,7 +250,21 @@ class BatchConfig:
     edge_bias: probability a non-probe slot draws from the edge window (else the full window).
     probe_width / probes: `probes` TAIL slots drawn from the very top [high - probe_width, high]
         of the band to probe cross-pattern readiness ("include 1–2 at the top of the band").
-    max_resolves: due re-solves surfaced per batch (SPEC routine: 1–2/day), most overdue first.
+    max_resolves: due re-solves surfaced per batch (SPEC routine: 1–2/day), in the order given.
+    contest_slots: new problems drawn from the top of the band, [high - contest_width, high], real
+        contest ratings only. contest_allow_tags: topics the interview filter drops but contests ask,
+        let in for these slots only. The focus/tail split applies to the remaining slots.
+    targeting (user decision 2026-12-19): "solve" aims every focus/tail/weakness/maintenance pick at
+        `target_solve` = the predicted chance to solve it, P(solve) = E(S + δ, R) with δ fitted to the
+        user's results (skill.fit_solve_offset) and S the problem's own pattern rating (the focus
+        rating for focus slots). Weight = big-tech boost × exp(−((R − R*)/sigma)²), where
+        R* = S + δ + 400·log10(1/target_solve − 1). "edge" = the previous window + edge-bias picker
+        (edge_width/edge_bias), kept ONLY so tools/simulate.py can compare against it.
+    source_mix: share of new problems per source over a rolling `source_days` window
+        (big_tech = on the company-frequency lists or rating-estimated; report = asked in a LeetCode
+        Discuss interview report; contest = real contest rating, on neither list). Each slot draws
+        from the most under-quota source that has a candidate; an empty source falls through to the
+        next. Empty tuple = no quota.
     """
 
     size: int = 6
@@ -250,14 +275,52 @@ class BatchConfig:
     probes: int = 1
     max_resolves: int = 2
     serve_premium: bool = True   # user has LeetCode Premium (2026-12-08); False skips premium-only problems
+    contest_slots: int = 0
+    contest_width: int = 100
+    contest_allow_tags: tuple[str, ...] = ("number-theory", "combinatorics")
+    targeting: str = "solve"
+    target_solve: float = 0.5    # simulation 2026-12-19: 0.45–0.55 tie, 0.6 worse, 0.7 −1 pt; user prefers harder
+    sigma: float = 50.0
+    source_mix: tuple[tuple[str, float], ...] = (("big_tech", 0.5), ("contest", 0.25), ("report", 0.25))
+    source_days: int = 7
 
 
 BATCH = BatchConfig()
 
+# Knight push (user decision 2026-12-17): ~2 h 15 a day = 3 new problems (30 min each) + 3 re-solves
+# (15 min each). Re-solves went 2 → 3 on 2026-12-19 (user decision): the queue grew faster than 2 a
+# batch cleared it (4 weeks: 16 misses in, 9 cleared), and the 30-day archive was shelving lessons. 1 focus + 1 tail + 1 contest problem: less focus than BATCH's 4 + 2 on purpose, for
+# cold recognition and for the breadth the band raise needs. No separate probe: the contest slot
+# already sits at the top of the band. It was planned ABOVE the band (high to high + 100), but in
+# simulation that mix lost to BATCH for learners at 1500-1600 (docs/ARCHITECTURE.md, Knight push).
+PUSH_BATCH = BatchConfig(size=3, focus_share=0.5, probes=0, max_resolves=3, contest_slots=1)
+
+
+@dataclass(frozen=True)
+class KnightConfig:
+    """Push for LeetCode's Knight badge, next to the interview goal (user decision 2026-12-17).
+
+    enabled: batches use PUSH_BATCH; False restores BATCH. Due re-solves are ordered by queue.triage
+        either way (2026-12-19). The contest log works either way.
+    target_rating: APPROXIMATE. Knight is the top 25% of contest ratings, so the cutoff moves.
+    start_rating: the user's contest rating on 2026-12-17, shown until a logged contest has one.
+    remind_days: Today asks for a contest when the last live one is at least this old.
+    checkpoint_contests: live contests after which the results are worth a review.
+    """
+
+    enabled: bool = True
+    target_rating: int = 1850
+    start_rating: int = 1500
+    remind_days: int = 7
+    checkpoint_contests: int = 6
+
+
+KNIGHT = KnightConfig()
+
 
 @dataclass(frozen=True)
 class ReadinessConfig:
-    """SPEC "Definition of big-tech ready" — all five must hold.
+    """SPEC "Definition of big-tech ready" — all four must hold.
 
     1 band: band low >= ready_band_low, and >= band_clean_min of the trailing 12 cold attempts
       rated >= ready_band_low are cold-clean (8/12 ≈ 65%).
@@ -266,7 +329,7 @@ class ReadinessConfig:
       window, with at least mixed_min_samples of them (our minimum; SPEC gives none).
     4 leaks: < leak_rate of in-window cold misses are execution/reading, with at least
       leak_min_cold cold attempts in the window (our minimum).
-    5 performance: >= mocks_needed clean entries tagged with the "Mock" topic.
+    (The SPEC's 5th criterion, clean mocks, was removed 2026-12-19: the app is LeetCode only.)
     """
 
     ready_band_low: int = 1700
@@ -275,7 +338,6 @@ class ReadinessConfig:
     mixed_min_samples: int = 10
     leak_rate: float = 0.15
     leak_min_cold: int = 10
-    mocks_needed: int = 5
 
 
 READINESS = ReadinessConfig()
@@ -433,36 +495,6 @@ class ExpectedConfig:
 
 EXPECTED = ExpectedConfig()
 
-
-@dataclass(frozen=True)
-class MockConfig:
-    """Voice mock interviews (app/mock.py, speech.py, runner.py), user decision 2026-12-08.
-    minutes: the round length (auto-submit). followups: spoken follow-up questions after submit.
-    per_week / min_gap_days: "Mock due" on Today. test_timeout: seconds per hidden test.
-    model_file: Whisper model under data/. keep_audio: keep recordings after transcription.
-    recent_patterns: no pattern repeats from this many previous mocks.
-    OOD mocks (user, 2026-12-08): ood_minutes per round, ood_per_week suggested (separate from the
-    coding per_week), ood_report_days / ood_recent_days: report windows for the pick weight,
-    ood_min_reports: reports needed before a question outside the bank becomes a candidate.
-    ood_max_requirements: a bank spec longer than this (some are whole products, e.g. LinkedIn has 17)
-    is trimmed by Claude to a 50-minute core chosen from that list (llm.ood_trim: indices only)."""
-    minutes: int = 45
-    followups: int = 2
-    per_week: int = 2
-    min_gap_days: int = 2
-    test_timeout: float = 10.0
-    model_file: str = "models/ggml-small.en.bin"
-    keep_audio: bool = False
-    recent_patterns: int = 4
-    ood_minutes: int = 50
-    ood_per_week: int = 1
-    ood_report_days: int = 365
-    ood_recent_days: int = 180
-    ood_min_reports: int = 2
-    ood_max_requirements: int = 8
-
-
-MOCK = MockConfig()
 
 
 @dataclass(frozen=True)
