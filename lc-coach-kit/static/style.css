@@ -44,10 +44,6 @@ button:disabled { opacity: .6; cursor: wait; }
 a.link, button.link { color: var(--accent); background: none; border: none; padding: 0; cursor: pointer; text-decoration: none; }
 a.link:hover, button.link:hover { text-decoration: underline; }
 .secondary { display: block; text-align: center; margin-top: 16px; }
-ol.batch { padding-left: 22px; }
-ol.batch li { padding: 12px 0; border-bottom: 1px solid var(--line); }
-ol.batch .meta { display: flex; gap: 14px; align-items: center; font-size: 15px; }
-ol.batch li.done .title { text-decoration: line-through; color: var(--muted); }
 label { display: block; font-size: 15px; color: var(--muted); margin: 14px 0 4px; }
 input, select, textarea {
   font: inherit; width: 100%; padding: 10px 12px; border-radius: 10px;
@@ -58,11 +54,6 @@ textarea { min-height: 140px; resize: vertical; }
 .row > * { flex: 1; }
 .check { display: flex; align-items: center; gap: 8px; color: var(--fg); }
 .check input { width: auto; }
-.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 24px; }
-.chip { padding: 4px 10px; border-radius: 999px; font-size: 14px; border: 1px solid currentColor; }
-.chip.passing { color: var(--green); } .chip.near { color: var(--amber); }
-.chip.below { color: var(--red); } .chip.probe { color: var(--grey); }
-.chip.focus { border-width: 2px; font-weight: 600; }
 .bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--line); margin: 8px 0 4px; }
 .bar span { display: block; height: 100%; }
 .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 14px; color: var(--muted); }
@@ -73,8 +64,6 @@ ul.plain li { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 1
 .notice { padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); margin: 16px 0; font-size: 15px; }
 .thinking { color: var(--muted); font-style: italic; }
 pre.out { white-space: pre-wrap; font: inherit; }
-ol.batch .meta > * { white-space: nowrap; }
-ol.batch .meta input[type=checkbox] { width: auto; margin-left: auto; }
 
 /* charts.js */
 svg.chart { width: 100%; height: auto; display: block; }
@@ -120,20 +109,6 @@ svg.chart .targetlabel { fill: var(--muted); font-size: 11px; }
 .tip .muted { font-size: 12px; }
 svg.spark { width: 90px; height: 22px; vertical-align: -5px; margin-left: 8px; overflow: visible; }
 
-/* pattern-rating bars (charts.js patternBars) */
-.pbars { margin: 8px 0 24px; }
-.pbar { display: grid; grid-template-columns: 170px 1fr 44px; align-items: center; gap: 10px; padding: 3px 0; font-size: 14px; }
-.pbar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pbar.focus .name { font-weight: 650; }
-.pbar .track { position: relative; height: 10px; }
-.pbar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 4px 4px 0; }
-.pbar:hover .fill { filter: brightness(1.12); }
-.pbar .mark { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 1px dashed var(--fg); opacity: .55; }
-.pbar .val { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
-/* bars use a brighter yellow than the "near" text colour, so the fill never reads as the orange accent */
-.fill.passing { background: var(--green); } .fill.near { background: #eab308; }
-.fill.below { background: var(--red); } .fill.probe { background: var(--grey); }
-@media (max-width: 480px) { .pbar { grid-template-columns: 110px 1fr 40px; } }
 
 /* activity heatmap (charts.js activityHeatmap) */
 .heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 12px); gap: 3px; margin: 8px 0 6px; justify-content: start; }

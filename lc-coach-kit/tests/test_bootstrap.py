@@ -15,9 +15,8 @@ def fake_fetch(_url):
 def test_creates_everything_on_a_fresh_dir(tmp_path):
     p = DataPaths(tmp_path / "data")
     created = b.ensure_data(p, fetch=fake_fetch, log=lambda *_: None)
-    assert created == ["lc-log.json", "lc-coach-log.json", "zerotrac_ratings.json"]
-    assert json.loads(p.log.read_text())["entries"] == []
-    assert json.loads(p.coach_log.read_text()) == {"meta": {"band": [1600, 1750]}}
+    assert created == ["lc-log.json", "zerotrac_ratings.json"]       # no lc-coach-log.json since 2026-12-19
+    assert json.loads(p.log.read_text())["entries"] == [] and not p.coach_log.exists()
     ratings = json.loads(p.ratings.read_text())
     assert len(ratings) == 600 and ratings[0] == {"rating": 1500, "title": "P 0", "slug": "p-0"}
 
@@ -49,5 +48,6 @@ def test_fresh_setup_boots_the_app(tmp_path):
     b.ensure_data(p, fetch=fake_fetch, log=lambda *_: None)
     c = TestClient(create_app(coach=Coach(p)))
     t = c.get("/api/today").json()
-    assert t["band"] == [1600, 1750] and t["focus"]
-    assert len(c.post("/api/batch").json()["items"]) == 3   # Knight push batch
+    assert t["knight"]["rating"] == 1500 and t["reviews"] == [] and t["level"]["source"] == "start"
+    r = c.post("/api/entries", json={"name": "P 3", "solved": False, "reason": "pattern", "time": 30})
+    assert r.status_code == 201 and r.json()["scheduled"]                     # a miss is scheduled

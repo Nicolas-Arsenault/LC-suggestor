@@ -33,7 +33,6 @@ async function api(path, opts = {}) {
 
 function render(...nodes) { view.replaceChildren(...nodes.flat().filter((n) => n !== null && n !== undefined && n !== false)); }
 function errorBox(err) { return h("p", { class: "notice bad" }, String(err.message || err)); }
-const fmtBand = (b) => `${b[0]}–${b[1]}`;
 // Local calendar date (toISOString() would give the UTC date — wrong in the evening).
 const localDate = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -51,91 +50,51 @@ function more(label, ...children) {
 const why = (...children) => more("why", ...children);
 
 // ---------- Today ----------
+// A problem line with its LeetCode link and a "Log" shortcut that pre-fills the log form.
+function problemLine(title, url, extra, prefill) {
+  return h("li", {},
+    url ? h("a", { href: url, target: "_blank", rel: "noopener" }, title) : h("span", {}, title),
+    extra ? h("span", { class: "muted small" }, ` ${extra}`) : null, " ",
+    prefill ? h("a", { class: "link small", href: "#log", onclick: () => {
+      sessionStorage.setItem("lc-prefill", JSON.stringify(prefill));
+    } }, "Log") : null);
+}
+
 async function showToday() {
   const t = await api("/api/today");
-  // A batch stays until every problem in it is logged; only then can a new one start.
-  const active = t.batch && !t.batch.complete;
-  const start = active
-    ? h("button", { class: "primary", onclick: () => { location.hash = "#batch"; } },
-        `Continue batch · ${t.batch.done}/${t.batch.total} logged`)
-    : h("button", { class: "primary", onclick: async (e) => {
-        e.target.disabled = true; e.target.textContent = "Picking problems…";
-        try { await api("/api/batch", { method: "POST" }); location.hash = "#batch"; }
-        catch (err) { view.append(errorBox(err)); e.target.disabled = false; }
-      } }, t.batch ? "Start next batch" : "Start today's batch");
-  const goal = t.goal ? (t.goal.to_go ? `Goal ${fmtBand(t.goal.band)} · ${t.goal.to_go} to go`
-                                      : `Goal ${fmtBand(t.goal.band)} reached`) : null;
-  const exp = t.expected && t.expected.value !== null ? t.expected : null;
   render(
-    h("h1", {}, "Band"),
-    h("p", { class: "big" }, fmtBand(t.band)),
-    h("p", { class: "line muted" }, t.band_headline || t.band_message, why(t.band_message, goal)),
-    h("h1", {}, "Focus"),
-    h("p", { class: "line" }, t.focus_label,
-      t.focus_rating !== null ? h("span", { class: "muted" }, ` · ${t.focus_rating} → ${t.focus_bar}`) : null,
-      why(t.focus_why)),
-    h("h1", {}, "Big-tech readiness"),
-    h("p", { class: "line" }, `${t.readiness_met}/${t.readiness_total}`,
-      exp ? h("span", { class: "muted" }, ` · ≈ ${exp.value}% clean`) : null,
-      h("a", { class: "link small", href: "#progress", style: "margin-left:10px" }, "details"),
-      why(exp ? `≈ ${exp.value}% of recent big-tech questions (${fmtBand(exp.range)}) you'd solve clean.` : null,
-        `${t.readiness_met} of ${t.readiness_total} readiness criteria met.`)),
     ...knightSection(t.knight),
+    t.upsolve.length ? [h("h1", {}, `Upsolve (${t.upsolve.length})`),
+      h("ul", { class: "plain" }, t.upsolve.map((u) => problemLine(u.title || `Q${u.n}`, u.url,
+        `${u.contest} Q${u.n} · by ${u.deadline}`, { name: u.title, url: u.url, kind: "redo" })))] : null,
     h("h1", {}, "Re-solves"),
-    h("p", { class: "line" }, t.due_count === 0 ? "Nothing due" : `${t.due_count} due`,
-      t.due_count > t.resolves_per_batch ? why(`Each batch includes ${t.resolves_per_batch} re-solves, most valuable first.`) : null),
-    start,
+    t.reviews.length
+      ? h("ul", { class: "plain" }, t.reviews.map((r) => problemLine(r.name, r.url,
+          [r.rating, r.source === "contest" ? "contest" : null, `due ${r.due}`].filter(Boolean).join(" · "),
+          { name: r.name, url: r.url, rating: r.rating, kind: "redo" })))
+      : h("p", { class: "line muted" }, "Nothing due"),
+    t.due_count > t.reviews.length ? h("p", { class: "small muted" },
+      `${t.reviews.length} of ${t.due_count} due shown, most valuable first`,
+      why(`Today shows ${t.daily_reviews} at a time: unsolved contest questions first, then fresh lessons and recognition misses. Log one and the next appears. A solved miss tagged "bugs" leaves after one clean re-solve.`)) : null,
     h("a", { class: "link secondary", href: "#log" }, "Log a solve"),
   );
 }
 
-// Knight push (contests.py): rating vs the approximate cutoff, and a nudge when there's no recent contest.
+// Contest goal (contests.py): rating vs the approximate Knight cutoff, and a nudge when there's no recent contest.
 function knightSection(k) {
-  if (!k || !k.enabled) return [];
+  if (!k) return [];
   // sparkline (charts.js) once 2+ live contests have a rating
   const spark = window.LC_SPARK && k.history && k.history.length > 1 ? window.LC_SPARK(k.history, k.target) : null;
   return [
     h("h1", {}, "Knight"),
     h("p", { class: "line" }, k.to_go ? `${k.rating} → ~${k.target}` : `${k.rating} · past ~${k.target}`, spark,
-      h("span", { class: "muted" }, ` · ${k.live_count} live`),
+      h("span", { class: "muted" }, k.to_go ? ` · ${k.to_go} to go` : ""),
       h("a", { class: "link small", href: "#contest", style: "margin-left:10px" }, "contests"),
       k.remind ? h("br") : null,
       k.remind ? h("span", { class: "muted small" }, k.days_since_live === null
         ? "No live contest yet" : `Last live: ${k.days_since_live} days ago`) : null,
-      why("Knight is the top 25% of contest ratings, so the cutoff moves.",
-        "On contest days, the contest replaces the batch.")),
+      why("Knight is the top 25% of contest ratings, so the cutoff moves.")),
   ];
-}
-
-// ---------- Batch ----------
-async function showBatch() {
-  const b = await api("/api/batch");
-  if (!b.items || !b.items.length) {
-    return render(h("p", {}, "No batch yet."), h("a", { class: "link", href: "#today" }, "Back to Today"));
-  }
-  const list = h("ol", { class: "batch" }, b.items.map((it) => {
-    const li = h("li", { class: it.done ? "done" : "" });
-    const logLink = h("a", { class: "link", href: "#log", onclick: () => {
-      sessionStorage.setItem("lc-prefill", JSON.stringify({
-        // the log stores real ratings only; pattern ratings look estimates up server-side
-        name: it.title, url: it.url, rating: it.estimated ? null : it.rating, kind: it.resolve ? "redo" : "core" }));
-    } }, "Log");
-    li.append(
-      h("div", { class: "title" }, it.title),
-      h("div", { class: "meta" },
-        h("span", { class: "muted", title: it.estimated ? "estimated rating" : "" }, it.rating === null ? "unrated" : `${it.estimated ? "~" : ""}${it.rating}`),
-        it.resolve ? h("span", { class: "muted" }, "re-solve") : null,
-        h("a", { class: "link", href: it.url, target: "_blank", rel: "noopener" }, "Open on LeetCode"),
-        it.done ? h("span", { class: "muted" }, "✓ logged") : logLink),
-    );
-    return li;
-  }));
-  render(
-    h("h1", {}, `Batch · ${b.date} · ${b.done_count}/${b.items.length} logged`),
-    list,
-    b.complete ? h("p", { class: "notice" }, "All logged. ", h("a", { class: "link", href: "#today" }, "Start the next batch")) : null,
-    more("notes", ...(b.notes || []), b.reminder || null),
-  );
 }
 
 // ---------- Log ----------
@@ -228,10 +187,7 @@ function entryForm(initial, onSave, { saveLabel = "Save", requireMinutes = false
 }
 
 function savedMessage(r) {
-  const msgs = [r.scheduled ? `Logged. Re-solve scheduled for ${r.scheduled}.` : "Clean — logged."];
-  if (r.band_action === "raise" || r.band_action === "lower") msgs.push(r.band_message);
-  if (r.focus_action === "switch") msgs.push(r.focus_message);
-  return h("div", { class: "notice" }, msgs.map((m) => h("div", {}, m)));
+  return h("div", { class: "notice" }, r.scheduled ? `Logged. Re-solve scheduled for ${r.scheduled}.` : "Clean — logged.");
 }
 
 async function showLog() {
@@ -242,8 +198,6 @@ async function showLog() {
   const save = async (fields) => {
     const r = await api("/api/entries", { method: "POST", body: fields });
     render(h("h1", {}, "Log a solve"), savedMessage(r),
-      prefill.name
-        ? h("a", { class: "link secondary", href: "#batch" }, "Back to batch") : null,
       h("a", { class: "link secondary", href: "#today" }, "Back to Today"),
       h("button", { class: "link secondary", onclick: showLog }, "Log another"));
   };
@@ -289,57 +243,28 @@ function bucketBar(buckets) {
 async function showProgress() {
   const p = await api("/api/progress");
   const live = p.live_count > 0;
+  const restore = async (slug) => {
+    try { await api(`/api/queue/${encodeURIComponent(slug)}/restore`, { method: "POST" }); showProgress(); }
+    catch (err) { view.append(errorBox(err)); }
+  };
   render(
-    h("section", {},
-      h("h1", {}, `Big-tech readiness (${p.readiness.filter((c) => c.met).length}/${p.readiness.length})`),
-      h("ul", { class: "plain" }, p.readiness.map((c) => h("li", {},
-        h("span", { class: c.met ? "ok" : "" }, `${c.met ? "✓" : "○"} ${c.label}`),
-        h("span", { class: "muted", title: `target: ${c.target}` }, c.value))))),
-    h("section", {},
-      h("h1", {}, `Pattern ratings (bar ${p.bar})`,
-        why("Sorted by rating; the dashed line is the bar. Green = passing · yellow = within 100 · red = below · grey = fewer than 5 attempts. Bold = current focus.",
-          p.heat.available
-            ? `Weighted by what big tech asked recently: ${p.heat.problems} problems, data from ${p.heat.fetched}.`
-            : "Weighted by built-in topic frequencies (big-tech data not downloaded yet: it refreshes on ./run.sh).",
-          p.solve_model ? `Solve prediction fitted on ${p.solve_model.n} of your problems: you solve about half of the problems rated ${Math.round(p.solve_model.delta)} above your pattern rating. New problems aim at the target solve chance.` : null,
-          p.ratings.estimated
-            ? `${p.ratings.rated} contest-rated problems + ${p.ratings.estimated} big-tech problems with an estimated rating (~), ${p.ratings.refined} refined by Claude, accurate to about ±${p.ratings.accuracy} (${p.ratings.accuracy_note})${p.ratings.refining.running ? ` · refining ${p.ratings.refining.done}/${p.ratings.refining.total}…` : ""}${p.ratings.refining.stopped_reason ? ` · ${p.ratings.refining.stopped_reason}` : ""}.`
-            : `${p.ratings.rated} contest-rated problems (unrated classics need the LeetCode problem list: it downloads on ./run.sh).`)),
-      window.LC_PATTERN_BARS ? window.LC_PATTERN_BARS(p.patterns, p.bar, p.focus)
-        : h("div", { class: "chips" }, p.patterns.map((x) =>
-            h("span", { class: `chip ${x.state}${x.pattern === p.focus ? " focus" : ""}`,
-                        title: `${x.attempts} attempts · fail ${pct(x.fail_rate)} · ${x.state}` },
-              `${x.label} · ${x.rating}`)))),
-    h("section", {},
-      h("h1", {}, "Subpattern coverage",
-        why("A pattern passes only once its key (⭐) subpatterns have a clean, on-time cold solve in the last 45 days. Key = the variants big tech asks most.")),
-      p.patterns.filter((x) => x.subs && x.subs.length).map((x) => {
-        const key = x.subs.filter((s) => s.key);
-        const done = key.filter((s) => s.covered).length;
-        return h("details", { open: x.pattern === p.focus },
-          h("summary", {}, `${x.label} · ${key.length ? `${done}/${key.length} key covered` : "not classified yet"}`),
-          h("ul", { class: "plain" }, x.subs.map((s) => h("li", {},
-            h("span", { class: s.covered ? "ok" : "" }, `${s.key ? "⭐ " : ""}${s.covered ? "✓" : "○"} ${s.label}`),
-            h("span", { class: "muted" }, `${s.share ? Math.round(s.share * 100) + "% of asks" : ""}${s.covered ? " · " + s.covered : ""}` +
-              `${!s.covered && p.imported.per_sub[s.id] ? ` · seen before ×${p.imported.per_sub[s.id]}` : ""}`)))));
-      })),
     h("section", {},
       h("h1", {}, live ? "Weakness buckets (since baseline)" : "Weakness buckets (history)"),
       bucketBar(live ? p.buckets_live : p.buckets_history)),
     h("section", {},
       h("h1", {}, "Cold clean-rate (trailing 12)"),
-      h("p", { class: "line" }, p.trailing.total ? `${p.trailing.clean}/${p.trailing.total}` : "Not enough data yet — 0 cold solves logged."),
-      h("h1", {}, "Band history"),
-      p.band_history.length
-        ? h("ul", { class: "plain" }, p.band_history.map((b) => h("li", {}, h("span", {}, fmtBand(b.band)), h("span", { class: "muted" }, b.why))))
-        : h("p", { class: "muted small" }, `${fmtBand(p.band)} since start.`)),
+      h("p", { class: "line" }, p.trailing.total ? `${p.trailing.clean}/${p.trailing.total}` : "Not enough data yet — 0 cold solves logged.")),
     h("section", {},
       h("h1", {}, `Re-solve queue (${p.queue.length})`,
-        why("Due re-solves are ordered by value: how often big tech asks the problem, how far its pattern is below the bar, a fresh lesson (7 days or less) and recognition misses first. A solved miss tagged \"bugs\" leaves after one clean re-solve.",
-          p.archived && p.archived.length ? `Archived (${p.archived.length}): low-value re-solves 30+ days overdue. They return when their pattern becomes the focus. ` +
-            p.archived.map((a) => a.name).join(" · ") : null)),
-      h("ul", { class: "plain" }, p.queue.slice(0, 10).map((q) =>
-        h("li", {}, h("a", { class: "link", href: q.url, target: "_blank", rel: "noopener" }, q.name), h("span", { class: "muted" }, q.due))))),
+        why("Spaced 3, 7 and 16 days after a miss; a clean re-solve moves a problem on, a messy one starts it over. Due ones are ordered by value: unsolved contest questions, fresh lessons (7 days or less), recognition misses and long waits first.")),
+      h("ul", { class: "plain" }, p.queue.slice(0, 15).map((q) =>
+        h("li", {}, h("a", { class: "link", href: q.url, target: "_blank", rel: "noopener" }, q.name), h("span", { class: "muted" }, q.due)))),
+      p.archived.length ? [h("p", { class: "muted small" }, `Archived (${p.archived.length})`,
+          why("Low-value re-solves 30+ days overdue are set aside so the list stays doable. Logging the problem again or Restore brings one back.")),
+        h("ul", { class: "plain" }, p.archived.map((a) => h("li", { class: "small" },
+          h("a", { href: a.url, target: "_blank", rel: "noopener" }, a.name),
+          h("span", { class: "muted" }, ` archived ${a.date} `),
+          h("button", { class: "link", onclick: () => restore(a.slug) }, "Restore"))))] : null),
     h("section", {},
       h("h1", {}, "Recent"),
       h("ul", { class: "plain" }, p.recent.map((e) =>
@@ -347,9 +272,26 @@ async function showProgress() {
           h("span", { class: e.solved && !e.wrong && !e.hint && !e.reason ? "ok" : "bad" },
             `${e.date} · ${e.solved ? (e.reason || (e.wrong ? `${e.wrong} wrong` : "clean")) : `miss${e.reason ? " · " + e.reason : ""}`}`)))),
       h("a", { class: "link secondary", href: "#entries" }, "Edit entries")),
-    h("details", { class: "data" }, h("summary", {}, "Data: import history · topic tags"),
-      importSection(p.imported), tagSection()),
+    h("details", { class: "data" }, h("summary", {}, "Data: your level · import history · topic tags"),
+      levelSection(p.level), importSection(p.imported), tagSection()),
   );
+}
+
+// Your level (settings.py): what explore suggestions aim at. The app never estimates it.
+function levelSection(lv) {
+  const input = h("input", { type: "number", min: 800, max: 3500, value: lv.stored ?? "", placeholder: String(lv.level) });
+  const status = h("span", { class: "small muted" });
+  const save = async (value) => {
+    try {
+      const r = await api("/api/settings", { method: "PUT", body: { level: value } });
+      status.textContent = ` saved: ${r.effective_level.level} (${r.effective_level.source === "you" ? "yours" : "from contests"})`;
+    } catch (err) { status.textContent = ` ${err.message}`; }
+  };
+  return h("div", {},
+    h("h2", {}, "Your level"),
+    h("p", { class: "small muted" }, `Now ${lv.level} (${{ you: "set by you", contest: "latest contest rating", start: "starting rating" }[lv.source]}). Leave empty to follow your contest rating.`),
+    h("div", { class: "row" }, input,
+      h("button", { class: "link", onclick: () => save(input.value === "" ? null : Number(input.value)) }, "Save"), status));
 }
 
 // Import your LeetCode solved history (lc_profile.py). The cookies are your login: they go to this
@@ -398,7 +340,7 @@ function tagSection() {
   } });
   const describe = (s) => s.running
     ? `Fetching tags in the background… ${s.done}/${s.total}`
-    : `${s.cached} problems tagged · ${s.uncached_candidates} untagged near your band` +
+    : `${s.cached} problems tagged · ${s.uncached_candidates} untagged near your level` +
       (s.stopped_reason ? ` · ${s.stopped_reason}` : "");
   async function poll() {
     const s = await api("/api/tags/status").catch(() => null);
@@ -603,7 +545,7 @@ async function showContest() {
 }
 
 // ---------- router ----------
-const ROUTES = { today: showToday, batch: showBatch, log: showLog, progress: showProgress, entries: showEntries,
+const ROUTES = { today: showToday, log: showLog, progress: showProgress, entries: showEntries,
                  contest: showContest };
 window.LC_ROUTES = ROUTES;  // later milestones register extra screens here
 async function route() {

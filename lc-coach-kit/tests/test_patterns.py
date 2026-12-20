@@ -70,7 +70,7 @@ def test_real_names_mostly_resolve_to_rated_slugs(real_data_dir):
 
 def test_shortest_path_topics_and_tag():
     from app.patterns import topic_to_pattern
-    from app.batch import TAG_TO_PATTERN
+    from app.problems import TAG_TO_PATTERN
     for t in ("Dijkstra", "Shortest path", "0-1 BFS", "Floyd Warshall"):
         assert topic_to_pattern(t) == "shortest_path"
     assert TAG_TO_PATTERN["shortest-path"] == "shortest_path"

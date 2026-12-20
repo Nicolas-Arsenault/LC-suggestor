@@ -2,15 +2,13 @@
 
 Creates only MISSING files in the data dir — it never overwrites anything:
 - lc-log.json          ← copy of data/lc-log.example.json (empty tracker)
-- lc-coach-log.json    ← {"meta": {"band": [startLow, startLow + 150]}} (seeds band; focus comes from ratings)
 - zerotrac_ratings.json ← downloaded once from the public zerotrac/leetcode_problem_rating dataset
                           and converted to [{rating, title, slug}]
 
-`main` then refreshes, when missing or older than HeatConfig.max_age_days:
-- data/company_freq.json (big-tech company frequencies, app/heat.py)
-- data/lc_catalog.json (LeetCode problem list, app/catalog.py), used to estimate ratings of unrated
-  hot problems (app/estimate.py, computed when the server starts)
-Both only warn on failure: the app then uses the built-in topic frequencies / zerotrac only.
+`main` then refreshes, when missing or older than config.CATALOG_MAX_AGE_DAYS:
+- data/lc_catalog.json (LeetCode problem list, app/catalog.py: difficulty, tags, likes/dislikes)
+It only warns on failure. (lc-coach-log.json is no longer created: since 2026-12-19 the app state needs
+no seed, and big-tech frequencies are no longer downloaded.)
 
 Usage: python -m app.bootstrap [data_dir]   (run.sh calls it before starting the server)
 Failure modes: a failed/invalid ratings download raises BootstrapError with a clear message and
@@ -26,12 +24,11 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from . import catalog, heat
+from . import catalog
 from .config import DEFAULT_DATA_DIR, DataPaths
-from .store import load_json, save_json_atomic
+from .store import save_json_atomic
 
 RATINGS_URL = "https://raw.githubusercontent.com/zerotrac/leetcode_problem_rating/main/data.json"
-BAND_WIDTH = 150          # default band = [startLow, startLow + 150], like 1600–1750
 MIN_PROBLEMS = 500        # sanity check on the download
 
 Fetch = Callable[[str], bytes]
@@ -67,10 +64,6 @@ def ensure_data(paths: DataPaths, fetch: Fetch = http_get, log=print) -> list[st
     if not paths.log.exists():
         shutil.copyfile(example, paths.log)
         created.append(paths.log.name)
-    if not paths.coach_log.exists():
-        low = int(load_json(paths.log).get("settings", {}).get("startLow", 1600))
-        save_json_atomic(paths.coach_log, {"meta": {"band": [low, low + BAND_WIDTH]}})
-        created.append(paths.coach_log.name)
     if not paths.ratings.exists():
         log("Downloading LeetCode problem ratings (zerotrac, one time)…")
         try:
@@ -93,8 +86,7 @@ def main(argv: list[str]) -> int:
         return 1
     if created:
         print("Created: " + ", ".join(created))
-    heat.ensure_heat(paths)        # optional data: both warn and continue on failure
-    catalog.ensure_catalog(paths)
+    catalog.ensure_catalog(paths)  # optional data: warns and continues on failure
     return 0
 
 

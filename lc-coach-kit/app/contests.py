@@ -322,17 +322,24 @@ def monthly(contests: list[dict]) -> list[dict]:
     return out
 
 
+def latest_rating(contests: list[dict]) -> int | None:
+    """rating_after of the most recent live contest that has one, else None."""
+    rated = [c for c in contests if is_live(c) and c["rating_after"] is not None]
+    return max(rated, key=lambda c: (c["date"], c["ts"]))["rating_after"] if rated else None
+
+
 def summary(contests: list[dict], today: date, cfg: KnightConfig = KNIGHT) -> dict:
     """Knight progress. `rating` = after the latest live contest that has one, else cfg.start_rating.
     Averages cover live contests only, the ones that count.
     `history` = rating after each live contest that has one, oldest first (Today sparkline, Contest chart)."""
     newest = sorted(contests, key=lambda c: (c["date"], c["ts"]), reverse=True)
     live = [c for c in newest if is_live(c)]
-    rating = next((c["rating_after"] for c in live if c["rating_after"] is not None), cfg.start_rating)
+    rating = latest_rating(contests)
+    rating = cfg.start_rating if rating is None else rating
     days = (today - date.fromisoformat(live[0]["date"])).days if live else None
     q12 = [m for c in live if (m := q12_minutes(c)) is not None]
     return {
-        "enabled": cfg.enabled, "rating": rating, "target": cfg.target_rating,
+        "rating": rating, "target": cfg.target_rating,
         "to_go": max(0, cfg.target_rating - rating),
         "live_count": len(live), "virtual_count": len(newest) - len(live),
         "days_since_live": days, "remind": days is None or days >= cfg.remind_days,

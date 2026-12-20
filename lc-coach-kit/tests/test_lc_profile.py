@@ -6,9 +6,7 @@ from datetime import date, datetime
 import pytest
 
 from app import lc_profile as L
-from app.skill import rate_patterns
 from app.tags import TagFetchError
-from tests.conftest import make_entry
 
 SESSION, CSRF = "sess-SECRET-123", "csrf-SECRET-456"
 TODAY = date(2026, 12, 20)
@@ -91,27 +89,3 @@ def test_credentials_never_stored_or_reported(tmp_path):
 
 
 # ------------------------------------------------------------------ weighting
-
-def ms(d):
-    return int(datetime(d.year, d.month, d.day).timestamp() * 1000)
-
-
-def test_imports_lift_an_untested_pattern_but_never_make_it_pass():
-    imported = [(1800.0, ms(date(2026, 11, 1)), ["tries"])] * 10
-    s = rate_patterns([], 0, [1600, 1750], TODAY, imported=imported)["tries"]
-    base = rate_patterns([], 0, [1600, 1750], TODAY)["tries"]
-    assert s.rating > base.rating and s.attempts == 0 and not s.passing
-    assert s.fail_rate is None and s.weighted_n == 0                     # stats come from the log only
-
-
-def test_import_weight_is_capped_and_decays():
-    many = rate_patterns([], 0, [1600, 1750], TODAY, imported=[(1900.0, ms(TODAY), ["heap"])] * 800)["heap"]
-    few = rate_patterns([], 0, [1600, 1750], TODAY, imported=[(1900.0, ms(TODAY), ["heap"])] * 15)["heap"]
-    assert many.rating == pytest.approx(few.rating)                        # both hit the 3-attempt cap
-    logged = [make_entry(id=f"e{i}", ts=10 + i, date="2026-12-19", topics=["Heap"], rating=1600,
-                         solved=False, reason="pattern") for i in range(15)]
-    mixed = rate_patterns(logged, 0, [1600, 1750], TODAY, imported=[(1900.0, ms(TODAY), ["heap"])] * 800)["heap"]
-    assert mixed.rating < 1600                                             # 15 real misses outweigh 800 old solves
-    recent = rate_patterns([], 0, [1600, 1750], TODAY, imported=[(1900.0, ms(TODAY), ["heap"])])["heap"]
-    old = rate_patterns([], 0, [1600, 1750], TODAY, imported=[(1900.0, None, ["heap"])])["heap"]
-    assert recent.rating > old.rating > 1600
