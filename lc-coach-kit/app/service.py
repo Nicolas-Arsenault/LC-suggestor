@@ -21,7 +21,7 @@ import threading
 from datetime import date, datetime
 from typing import Callable
 
-from . import catalog, classify, contests, dashboard_md, lc_profile, llm, queue, settings, stats, store, tags
+from . import catalog, checklist, classify, contests, dashboard_md, lc_profile, llm, queue, settings, stats, store, tags
 from . import config as config_mod
 from .config import DataPaths
 from .patterns import PATTERNS, RatingsIndex, normalize_slug, patterns_for_entry
@@ -257,6 +257,52 @@ class Coach:
         return [{"pattern": p, "pattern_label": PATTERNS.get(p, p),
                  "subpatterns": [{"id": f"{p}/{n}", "label": SUBPATTERNS[f"{p}/{n}"]} for n, _ in subs]}
                 for p, subs in TAXONOMY.items()]
+
+    # ---------- coverage checklist (checklist.py, data/checklist.json) ----------
+    def _checklist(self) -> dict:
+        return self._cached(self.paths.checklist, checklist.load)
+
+    def checklist_inputs(self, doc: dict | None = None) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+        """(solved, missed) for checklist.status:
+        solved: item id → distinct slugs you solved for it: solved log entries (their subpatterns via
+          attempt_pairs, plus topics typed as a checklist label, which covers renamed and custom items)
+          and contest questions solved in the contest, by their tags.
+        missed: item id → contest names with a question tagged with it, unsolved and not upsolved yet."""
+        doc = doc or self._checklist()
+        labels = checklist.label_index(doc)
+        log = self._log()
+        solved: dict[str, set[str]] = {}
+        for e in log["entries"]:
+            if not e["solved"]:
+                continue
+            slug = self._slug(e)
+            ids = {sub for _, sub in self.attempt_pairs(e) if sub}
+            ids |= {labels[t.strip().lower()] for t in e.get("topics") or [] if t.strip().lower() in labels}
+            for sid in ids:
+                solved.setdefault(sid, set()).add(slug)
+        missed: dict[str, list[str]] = {}
+        solved_on = self._solved_on(log)
+        for c in self._contests():
+            for n, q in enumerate(c["questions"], 1):
+                key = q.get("slug") or f"{c['id']}#{n}"   # a solved question may have no link
+                for sid in q.get("subpatterns") or []:
+                    if q["solved"]:
+                        solved.setdefault(sid, set()).add(key)
+                    elif not contests.upsolve_status(c, q, solved_on)[0] and c["name"] not in missed.get(sid, []):
+                        missed.setdefault(sid, []).append(c["name"])
+        return solved, missed
+
+    def checklist_view(self) -> dict:
+        doc = self._checklist()
+        solved, missed = self.checklist_inputs(doc)
+        return checklist.status(doc, solved, missed)
+
+    def edit_checklist(self, op: dict) -> dict:
+        """Add / rename / hide one item (checklist.edit), save atomically, return the new view."""
+        with self.lock:
+            doc = checklist.load(self.paths.checklist)
+            checklist.save(self.paths.checklist, checklist.edit(doc, op))
+        return self.checklist_view()
 
     def classify_status(self) -> dict:
         return {"classified": len(self._classes()), **self.classifier.status.to_dict()}

@@ -80,6 +80,16 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
         """Put an archived re-solve back in the due list. 404 when it isn't archived."""
         return guard(coach.restore_archived, slug)
 
+    @app.get("/api/checklist")
+    def get_checklist() -> dict:
+        """Coverage checklist: {summary, practised_at, groups: [{pattern, label, counts, items}]}."""
+        return guard(coach.checklist_view)
+
+    @app.post("/api/checklist")
+    def edit_checklist(op: dict[str, Any] = Body(...)) -> dict:
+        """One edit: {op: add, label, pattern} | {op: rename, id, label} | {op: hide, id, hidden}."""
+        return guard(coach.edit_checklist, op)
+
     @app.get("/api/subpatterns")
     def subpatterns() -> list[dict]:
         """[{pattern, pattern_label, subpatterns: [{id, label}]}]: the tag picker's menu."""

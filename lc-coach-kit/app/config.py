@@ -91,6 +91,11 @@ class DataPaths:
         """User settings (app/settings.py): level, plan options; git-ignored."""
         return self.data_dir / "settings.json"
 
+    @property
+    def checklist(self) -> Path:
+        """Coverage checklist (app/checklist.py): your editable subpattern list; git-ignored."""
+        return self.data_dir / "checklist.json"
+
 
 @dataclass(frozen=True)
 class QueueConfig:
@@ -143,5 +148,16 @@ class KnightConfig:
 
 
 KNIGHT = KnightConfig()
+
+
+@dataclass(frozen=True)
+class ChecklistConfig:
+    """Coverage checklist states (app/checklist.py; the upgrade prompt's "never / once / practised").
+    practised_at: distinct solved problems for a subpattern to count as practised (the prompt said 4+);
+    1 .. practised_at-1 is "once"."""
+    practised_at: int = 4
+
+
+CHECKLIST = ChecklistConfig()
 
 CATALOG_MAX_AGE_DAYS = 30  # app/catalog.py: re-download the LeetCode problem list when older than this (was HeatConfig.max_age_days)

@@ -1,8 +1,8 @@
-"""Import the problems you've solved on LeetCode (user decision 2026-12-08), as LIGHT evidence.
+"""Import the problems you've solved on LeetCode (user decision 2026-12-08).
 
 Why: your log only covers practice since the app; years of earlier solves say which patterns you've
-already touched. They carry no time / wrong / hint / felt, so they count much less (skill.py,
-SkillConfig.import_*) and never count toward coverage, passing, the band raise or batch exclusions.
+already touched. They carry no time / wrong / hint / felt. Since 2026-12-19 they are only classified
+(Progress shows the count); they don't count toward the checklist or the queue.
 
 Endpoint (LeetCode has no official API docs; this is what leetcode.com/progress uses):
     POST https://leetcode.com/graphql
@@ -42,7 +42,7 @@ class ProfileImportError(Exception):
 
 def parse_ts(value) -> int | None:
     """lastSubmittedAt → epoch ms. Accepts epoch seconds/ms (int or numeric string) or ISO-8601;
-    anything else → None (the solve then counts as old, skill.py)."""
+    anything else → None (undated)."""
     if value in (None, ""):
         return None
     try:
