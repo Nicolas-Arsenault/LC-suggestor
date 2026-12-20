@@ -144,9 +144,8 @@ and contests were the gap, not difficulty. So the push adds volume, timing and c
   Values are percentage points ± standard error. The gain comes from the smaller, more varied batch; the contest slot
   itself is neutral on readiness. The learner model is invented and has no clock, so it says nothing about contest
   speed. Problems far above a learner's level teach almost nothing in it **by construction**.
-- **Re-solve order** (`queue.push_order`): unsolved contest question, then the newest due `pattern`/`state` miss, then
-  most overdue first. Only one recent item jumps ahead, so old items still move. **Limitation:** 2 a batch doesn't
-  clear a long backlog, because new misses keep arriving.
+- **Re-solve order:** replaced on 2026-12-19 by value triage (`queue.triage`, see *`queue.py`*). Unsolved contest
+  questions still come first.
 - **Contest log** (`data/contests.json`, git-ignored): date, name, live/virtual, rating after, and per question the link,
   solved, minutes, wrong attempts and reason.
   - The first unsolved question is due the next day (a `build_queue` seed with source `contest`). Its link is
@@ -178,6 +177,15 @@ continuous, so every pattern now has a rating that rises and falls with your res
 The left side decreases in `S`, so the root is unique; bisection over [600, 3600]. An entry counts for every
 pattern its topics map to (`Mock` is not a pattern).
 - **Passing** = rating ≥ band top **and** ≥ 5 attempts. **Gap** = band top − rating.
+- **P(solve) fit** (`skill.fit_solve_offset`, `solve_samples`; user decision 2026-12-19): the pattern rating
+  predicts a *clean* solve, while δ says how much likelier *any* solve is: P(solve) = E(S + δ, R).
+  - **Fit:** penalized maximum likelihood on live, rated new problems (`core`/`stretch` since the baseline;
+    history is failure-biased). S is the weakest of the entry's rated patterns.
+  - **Prior:** 20 pseudo-attempts at δ0 = 100, clamped to [0, 250], grid search in 1-point steps.
+  - **Limitation:** S is today's rating, not the one at attempt time (an in-sample fit).
+  - **Real data, 2026-12-19:** δ = 118 from 8 problems, mostly prior. Those 8 were solved 75% of the time,
+    a median 18 *below* their pattern rating, so the old picker was serving easier than the 50% target.
+  - **Where it shows:** Progress, behind the Pattern ratings `why`.
 - **UI state:** passing (green) · near = within 100 of the bar (amber) · below (red) · probe = < 5 attempts (grey).
 - **History is included at half weight** (user choice), even though it's failure-biased; recency decay fades it out.
 
@@ -253,6 +261,25 @@ then replays each problem's attempts oldest first:
   When it has one, the log wins. Malformed seed items are skipped.
 - **Order:** due date, then most misses, then slug. `due_items(queue, today)` returns items with due ≤ today.
   Spacing is set in `config.QueueConfig.intervals_days`.
+- **Triage (user decision 2026-12-19).** The queue grew faster than 2 re-solves a batch could clear it: on
+  2026-12-19 there were 41 queued, 35 stuck at stage 0, and the oldest was due 2026-11-08.
+  - **Bug chain:** a *solved* miss tagged `bugs` (the idea was right, only the execution slipped) uses
+    `intervals_bugs` = (7,). One clean re-solve after 7 days converts it. An unsolved `bugs` miss keeps the full
+    chain. `QueueItem.chain` says which.
+  - **Value** (`queue.value`): big-tech boost × (1 + weakest pattern gap / 100) × 1.5 if the lesson is at most
+    7 days old × reason factor (pattern/state 1.3, slow 1.1, bugs 1.0).
+  - **Order** (`queue.triage`): unsolved contest questions first, then value, highest first. This replaces
+    `push_order`.
+  - **Archive** (`queue.to_archive`): a due item at least 30 days overdue *and* worth less than the median due item
+    moves to `state.archived` when a batch is made.
+    - Contest questions are never archived.
+    - Archived items are kept, not deleted, and never served as new.
+    - An item comes back when its pattern becomes the focus.
+    - Progress lists them behind the re-solve `why`.
+  - **Effect on real data (2026-12-19):**
+    - 4 items moved to the bug chain and 3 were archived, so 37 due became 34 active.
+    - Over the last 4 weeks, 16 misses came in and 9 clean re-solves went out, so the queue still grows.
+    - Archiving is the safety valve; `tools/diagnose.py` tracks the flow.
 - **Real data (2026-12-07):** 36 queued, 29 due. The backlog is expected because most of the history is unconverted
   misses. Batches (milestone 5) surface only a few due items per day, most overdue first.
 
@@ -264,10 +291,31 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
   1 contest, plus up to 2 due re-solves.
 - **Default shape** (`config.BATCH`): 6 new problems = 4 focus + 2 tail, plus up to 2 due re-solves
   (most overdue first) listed on top. New problems are shuffled, so their position doesn't reveal the slot.
-- **Difficulty:** focus slots come from the focus pattern's **own level** `[S, S+100]` (`skill.py`), which may sit
-  below the band for a weak pattern (this replaces the stuck guard). Tail slots stay in `[low, high]`, and the 1 probe
-  slot `[high−25, high]` is a tail slot (a cross-pattern readiness check). Each pick comes from the top 70 of its
-  window with probability 0.7.
+- **Difficulty (`BatchConfig.targeting = "solve"`, user decision 2026-12-19):** every focus, tail, weakness and
+  maintenance pick aims at a **predicted solve chance of 50%** (`target_solve`).
+  - **Prediction:** P(solve) = E(S + δ, R).
+    - S is the focus rating for focus slots, and the problem's **own** weakest pattern rating for the others
+      (the band midpoint when its pattern is unknown).
+    - δ is fitted to your results (*P(solve) fit* below).
+  - **Weight:** big-tech boost × exp(−((R − R*)/50)²), with R* = S + δ + 400·log10(1/0.5 − 1) = S + δ.
+    Candidates further than about 3σ from R* are skipped.
+  - **Unchanged:** the weakness slot keeps its window (`coverage.weakness_target`, easier on purpose); probes and
+    contest slots keep their band-top windows.
+  - **Batch notes:** they give the predicted solve chance and the week's source mix.
+  - **Legacy `targeting = "edge"`:** the previous picker. Focus slots came from `[S, S+100]` and tail slots from the
+    band, with 70% of picks from the top 70 of the window. It's kept only so `tools/simulate.py` can compare
+    against it.
+- **Sources (`BatchConfig.source_mix`, user decision 2026-12-19):** per rolling 7 days, about 50% `big_tech`,
+  25% `contest` and 25% `report`.
+  - **Definitions** (`batch.source_of`):
+    - `report`: asked in a mined LeetCode Discuss interview report
+    - `big_tech`: on the company-frequency lists, or rating-estimated
+    - `contest`: a real contest rating, on neither list
+  - **Picking:** each pick comes from the most under-quota source with a candidate near its target. An empty source
+    falls through to the next. Contest slots count as `contest`.
+  - **Storage:** sources and dates are stored in `state.served_src`.
+  - **Why:** before this, practically every pick came from the big-tech lists (630 of the 835 problems in
+    1550–1850, boosted up to 4×), and the user wanted variety.
 - **Tail weighting:** 1 + asked-topic frequency, ×2 for patterns that aren't passing (re-tests decayed or untested ones).
 - **Heat boost:** every focus and tail draw is also weighted × `heat.boost(slug)` (1 to 4), so big tech's recent asks
   win at equal rating. The dataset's topics fill in tags the tag cache lacks (the cache wins).
@@ -291,7 +339,7 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 | Method | Path | Does |
 |---|---|---|
 | GET | `/api/today` | band, decision message (`band_message`) and its short form (`band_headline`), focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, readiness X/5, `knight` (contest summary incl. `history`) |
-| GET | `/api/progress` | pattern ratings (`rating`, `attempts`, `fail_rate`, `state`, `priority`; weakest first), `bar`, `focus`, buckets (live and history), trailing rate, histories, recent 10, queue |
+| GET | `/api/progress` | pattern ratings (`rating`, `attempts`, `fail_rate`, `state`, `priority`; weakest first), `bar`, `focus`, buckets (live and history), trailing rate, histories, recent 10, queue (due items in triage order, then not-yet-due), `archived` re-solves, `solve_model` (`delta`, `n`) |
 | GET / POST | `/api/batch` | current batch with per-item `done`, `done_count`, `complete` / generate a new one (`?seed=` for determinism). **409** while the current batch has unlogged problems (`?force=true` overrides; API only). |
 | GET / POST | `/api/entries` | list (newest first) / add. The server sets `id`, `ts`, and defaults (`date`=today, cap 30, …); `rating`/`url` come from zerotrac when the name resolves. |
 | PUT / DELETE | `/api/entries/{id}` | edit (editable fields only) / delete. 404 for an unknown id. |
@@ -554,6 +602,18 @@ This turns that goal into one number, and focus picks the pattern that raises it
   - The focus line says "raises your expected clean rate on recent big-tech questions the most (+N points)".
 - **Config:** `ExpectedConfig` (`low` 1600, `high` 2000, `uncovered_factor` 0.7, `step` 100).
 
+## Coach loop: fit → aim → review (2026-12-19)
+- **Fit:** every batch refits δ (P(solve)) and the pattern ratings from your log.
+- **Aim:** new problems target a 50% predicted solve chance across a 50/25/25 source mix. Re-solves go by value.
+- **Review** (`.venv/bin/python -m tools.diagnose`, read-only, weekly and at the 6-contest checkpoint):
+  - δ and its sample size
+  - calibration (predicted vs actual solve rate)
+  - solve rate by slot and by source
+  - the median rating offset of new problems
+  - re-solve flow (misses in vs clean re-solves out, last 4 weeks)
+- **When to act:** if the actual solve rate stays outside 40–60% over 15+ problems, or calibration is off by more
+  than 10 points, the model is wrong. Report it, don't hand-tune it.
+
 ## Simulation (`tools/simulate.py`) — does it work?
 `.venv/bin/python -m tools.simulate [days] [seeds] [per_day] [strategy ...]` needs the real data files. `coach_push` is
 the Knight-push batch (results in *Knight push*).
@@ -585,6 +645,36 @@ the Knight-push batch (results in *Knight push*).
     practised.
     - Part of that is the weakness slot's deliberately easier recognition reps.
     - The rest isn't diagnosed. Suspects are thinned-out edge pools and focus on low subpatterns.
+- **Re-run 2026-12-19 (the real routine):**
+  - **What changed in the simulator:**
+    - Coach strategies make **one batch a day**: 3 new + up to 2 due re-solves from the app's own queue.
+    - A re-solve is an attempt at the problem's rating − 150 (familiarity), and it refreshes the subpattern.
+    - The learner's P(solved) = E(θ + 100, R), the app's prior, instead of +150. The user's live log has only
+      8 rated new problems.
+    - `SIM_LEARNER_DELTA` varies it. Paired differences are printed with standard errors.
+  - **Results (30 seeds, 120 days, 5 problems a day):**
+
+    | Strategy | Day 60 | Day 120 | vs current, day 120 |
+    |---|---|---|---|
+    | current engine (`coach_push`: edge, no mix, most overdue first) | 25.9% | 30.1% | — |
+    | **new engine** (`coach_v2`: solve targeting 55%, source mix, triage) | 25.8% | 30.3% | +0.18 ± 0.15 |
+    | new engine without the source mix | 25.9% | 30.4% | +0.31 ± 0.16 |
+    | random hot problems | 23.2% | 25.0% | −5.08 ± 0.14 |
+    | random hot at your true level (oracle) | 25.8% | 25.4% | −4.66 ± 0.15 |
+  - **Readings:**
+    - **Coach vs random:** in the real routine (re-solves included), both coach versions beat random hot problems
+      by about 5 points. The earlier "random catches up" result came from 6 new a day with no re-solves.
+    - **New vs current: no measurable difference.** It misses the plan's "> 2 SE" bar at learner δ = 40, 100 and
+      160 alike (day 120: −0.23 ± 0.14, +0.18 ± 0.15, +0.24 ± 0.15).
+    - **Shipped anyway, by the user's choice:** equal in simulation, it adapts δ to the real user, and it enables
+      the source mix.
+    - **Target sweep:** 0.45, 0.5 and 0.55 tie (30.3% each at day 120). 0.6 gives 29.9% and 0.7 gives 29.1%.
+      Default 0.5.
+    - **Source mix:** costs about 0.1 point, within noise.
+    - **`focus_share`:** sweeping it is meaningless in the push batch: 2 non-contest slots always round to
+      1 focus slot.
+  - **Simulator limit:** learning per attempt is a wide bump around θ + 50 (σ 150), so aiming ±50 differently
+    barely changes the result. The simulator can't tell close aims apart.
 - **Limits:**
   - The learner model is made up. Only the ordering of the strategies is meaningful, not the absolute numbers.
   - The coach serves problems ~+106 above the true level at the start. Its pattern ratings start at the band

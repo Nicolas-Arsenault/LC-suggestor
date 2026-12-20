@@ -23,6 +23,7 @@ from . import reports as reports_mod, speech
 from .mock_service import MockMixin
 from . import catalog, classify, contests, coverage, dashboard_md, expected, lc_profile, decisions, estimate, heat, llm, queue, readiness, stats, store, tags
 from . import config as config_mod
+from . import skill as skill_mod
 from .config import GOAL, DataPaths
 from .patterns import PATTERNS, RatingsIndex, core_patterns, normalize_slug, patterns_for_entry
 from .taxonomy import SUBPATTERNS, TAXONOMY, explicit_pairs
@@ -425,7 +426,7 @@ class Coach(MockMixin):
         log = self._log()
         state = self._state(log)
         ev = self._evaluate(log, state)
-        due = queue.due_items(self._queue(log), self.today())
+        due = [i for i in queue.due_items(self._queue(log), self.today()) if i.slug not in state.archived]
         ready = self._readiness(log, state, ev)
         fs = ev.skills.get(state.focus)
         return {
@@ -479,8 +480,13 @@ class Coach(MockMixin):
             "band_history": state.band_history,
             "focus_history": state.focus_history,
             "recent": stats.newest_first(log["entries"])[:10],
+            # due items in triage order (the order batches serve them), then the not-yet-due ones
             "queue": [{"slug": i.slug, "name": i.name, "due": i.due.isoformat(), "stage": i.stage,
-                       "misses": i.misses, "url": i.url} for i in self._queue(log)],
+                       "misses": i.misses, "url": i.url}
+                      for i in self._triaged_due(log, state, ev)
+                      + [q for q in self._queue(log) if q.due > self.today() and q.slug not in state.archived]],
+            "archived": [{"slug": k, **v} for k, v in sorted(state.archived.items(), key=lambda kv: kv[1]["date"])],
+            "solve_model": dict(zip(("delta", "n"), self.solve_offset(log, ev))),
             "readiness": [c.to_dict() for c in self._readiness(log, state, ev)],
             "heat": self.heat_status(),
             "ratings": self.ratings_status(),
@@ -580,14 +586,14 @@ class Coach(MockMixin):
                 raise BatchInProgress(f"finish the current batch first ({current['done_count']}/"
                                       f"{len(current['items'])} logged)")
             push = config_mod.KNIGHT.enabled
-            due = queue.due_items(self._queue(log), self.today())
-            if push:
-                due = queue.push_order(due)
             rng = random.Random(seed if seed is not None else self.now_ms())
             ev = self._evaluate(log, state)
+            due = self._triaged_due(log, state, ev, archive=True)
             skills = ev.skills
             cov = self._coverage(log)
             fs = skills.get(state.focus)
+            cfg = config_mod.PUSH_BATCH if push else config_mod.BATCH
+            delta, _ = self.solve_offset(log, ev)
             out = batch_mod.generate_batch(state, log["entries"], self.index, due, rng,
                                            tags=self._tags(), coach=self._coach(),
                                            focus_picker=self.focus_picker,
@@ -603,8 +609,12 @@ class Coach(MockMixin):
                                            maintenance=coverage.maintenance_patterns(
                                                cov, [p for p in core_patterns(state.band)
                                                      if skills.get(p) and skills[p].passing], self.today()),
-                                           cfg=config_mod.PUSH_BATCH if push else config_mod.BATCH)
-            batch_mod.record_served(state, out)
+                                           ratings={p: s.rating for p, s in skills.items()},
+                                           solve_delta=delta, report_slugs=self._report_slugs(),
+                                           recent_sources=batch_mod.recent_sources(state, self.today(),
+                                                                                   cfg.source_days),
+                                           cfg=cfg)
+            batch_mod.record_served(state, out, self.today())
             batch = {"date": self.today().isoformat(), "created_ts": self.now_ms(),
                      "items": [i.public() for i in out.items],
                      "notes": out.notes, "reminder": out.reminder}
@@ -614,6 +624,48 @@ class Coach(MockMixin):
             self._write_md(log, state)
             self.auto_fetch_tags()
             return self._batch_view(log, batch)
+
+    def _item_patterns(self, slug: str) -> set[str]:
+        return batch_mod.patterns_of(slug, {**self._heat()[0].topics, **self._tags()}, self._classes()) or set()
+
+    def _triaged_due(self, log: dict, state: CoachState, ev: decisions.Evaluation,
+                     archive: bool = False) -> list[queue.QueueItem]:
+        """Due re-solves in triage order (queue.triage), without archived ones.
+
+        An archived item whose pattern is now the focus comes back. With archive=True (making a
+        batch), low-value items 30+ days overdue are archived into `state` (the caller saves it).
+        """
+        today = self.today()
+        heat_ = self._heat()[0]
+        due = queue.due_items(self._queue(log), today)
+        pats = {i.slug: self._item_patterns(i.slug) for i in due}
+        for slug in [s for s in state.archived if state.focus in pats.get(s, set())]:
+            del state.archived[slug]
+        due = [i for i in due if i.slug not in state.archived]
+
+        def gap(slug: str) -> float:
+            gaps = [ev.skills[p].gap for p in pats.get(slug, ()) if p in ev.skills]
+            return max(gaps) if gaps else 0.0
+        values = {i.slug: queue.value(i, heat_.boost(i.slug), gap(i.slug), today) for i in due}
+        if archive:
+            for i in queue.to_archive(due, values, today):
+                if state.focus not in pats.get(i.slug, set()):
+                    state.archived[i.slug] = {"date": today.isoformat(), "reason": i.last_reason,
+                                              "name": i.name, "url": i.url}
+            due = [i for i in due if i.slug not in state.archived]
+        return queue.triage(due, values)
+
+    def solve_offset(self, log: dict, ev: decisions.Evaluation) -> tuple[float, int]:
+        """δ in P(solve) = E(S + δ, R), fitted on the live log (skill.fit_solve_offset)."""
+        samples = skill_mod.solve_samples(log["entries"], self._baseline(log),
+                                          {p: s.rating for p, s in ev.skills.items()},
+                                          self._rating_of, self.attempt_patterns)
+        return skill_mod.fit_solve_offset(samples)
+
+    def _report_slugs(self) -> set[str]:
+        """Problems asked in mined LeetCode Discuss interview reports (reports.by_slug)."""
+        return set(self._cached(self.paths.interview_reports,
+                                lambda p: reports_mod.by_slug(reports_mod.load(p))))
 
     def _tags(self) -> dict:
         """Topic tags: the LeetCode catalog's, overridden by the per-problem tag cache."""

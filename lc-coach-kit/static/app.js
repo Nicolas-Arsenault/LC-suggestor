@@ -310,6 +310,7 @@ async function showProgress() {
           p.heat.available
             ? `Weighted by what big tech asked recently: ${p.heat.problems} problems, data from ${p.heat.fetched}.`
             : "Weighted by built-in topic frequencies (big-tech data not downloaded yet: it refreshes on ./run.sh).",
+          p.solve_model ? `Solve prediction fitted on ${p.solve_model.n} of your problems: you solve about half of the problems rated ${Math.round(p.solve_model.delta)} above your pattern rating. New problems aim at the target solve chance.` : null,
           p.ratings.estimated
             ? `${p.ratings.rated} contest-rated problems + ${p.ratings.estimated} big-tech problems with an estimated rating (~), ${p.ratings.refined} refined by Claude, accurate to about ±${p.ratings.accuracy} (${p.ratings.accuracy_note})${p.ratings.refining.running ? ` · refining ${p.ratings.refining.done}/${p.ratings.refining.total}…` : ""}${p.ratings.refining.stopped_reason ? ` · ${p.ratings.refining.stopped_reason}` : ""}.`
             : `${p.ratings.rated} contest-rated problems (unrated classics need the LeetCode problem list: it downloads on ./run.sh).`)),
@@ -342,7 +343,10 @@ async function showProgress() {
         ? h("ul", { class: "plain" }, p.band_history.map((b) => h("li", {}, h("span", {}, fmtBand(b.band)), h("span", { class: "muted" }, b.why))))
         : h("p", { class: "muted small" }, `${fmtBand(p.band)} since start.`)),
     h("section", {},
-      h("h1", {}, `Re-solve queue (${p.queue.length})`),
+      h("h1", {}, `Re-solve queue (${p.queue.length})`,
+        why("Due re-solves are ordered by value: how often big tech asks the problem, how far its pattern is below the bar, a fresh lesson (7 days or less) and recognition misses first. A solved miss tagged \"bugs\" leaves after one clean re-solve.",
+          p.archived && p.archived.length ? `Archived (${p.archived.length}): low-value re-solves 30+ days overdue. They return when their pattern becomes the focus. ` +
+            p.archived.map((a) => a.name).join(" · ") : null)),
       h("ul", { class: "plain" }, p.queue.slice(0, 10).map((q) =>
         h("li", {}, h("a", { class: "link", href: q.url, target: "_blank", rel: "noopener" }, q.name), h("span", { class: "muted" }, q.due))))),
     h("section", {},
