@@ -64,6 +64,7 @@ async function showToday() {
   const t = await api("/api/today");
   render(
     ...knightSection(t.knight),
+    planStrip(t.plan),
     t.upsolve.length ? [h("h1", {}, `Upsolve (${t.upsolve.length})`),
       h("ul", { class: "plain" }, t.upsolve.map((u) => problemLine(u.title || `Q${u.n}`, u.url,
         `${u.contest} Q${u.n} · by ${u.deadline}`, { name: u.title, url: u.url, kind: "redo" })))] : null,
@@ -76,8 +77,40 @@ async function showToday() {
     t.due_count > t.reviews.length ? h("p", { class: "small muted" },
       `${t.reviews.length} of ${t.due_count} due shown, most valuable first`,
       why(`Today shows ${t.daily_reviews} at a time: unsolved contest questions first, then fresh lessons and recognition misses. Log one and the next appears. A solved miss tagged "bugs" leaves after one clean re-solve.`)) : null,
+    ...exploreSection(t.explore),
+    h("p", { class: "small muted" }, `Coverage: ${t.coverage.practised} practised · ${t.coverage.once} once · ${t.coverage.never} never `,
+      h("a", { class: "link small", href: "#progress" }, "checklist")),
     h("a", { class: "link secondary", href: "#log" }, "Log a solve"),
   );
+}
+
+// This week (plan.py): one cell per day, ✓ once the contest log shows it done.
+function planStrip(w) {
+  const mark = (i) => (i.kind === "practice" ? "·" : i.done ? "✓" : "○");
+  return h("div", { class: "plan" },
+    w.days.map((d) => h("div", { class: `day${d.today ? " today" : ""}`, title: d.date },
+      h("div", { class: "muted small" }, d.name),
+      d.items.map((i) => h("div", { class: `small ${i.kind}${i.done ? " ok" : ""}` }, `${mark(i)} ${i.label}`)))),
+    why(`Weekly contest every Saturday, biweekly every other Saturday (dates from ${
+      { you: "your setting", log: "your last logged biweekly", default: "a built-in date: check it on Progress → Data" }[w.anchor_source]}), ` +
+      "a virtual on Wednesday when the week has no biweekly, and upsolving within 48 h of each contest."));
+}
+
+// Explore (explore.py): one small suggestion at a time for a subpattern you haven't covered.
+function exploreSection(x) {
+  const skip = async () => {
+    try { await api("/api/explore/skip", { method: "POST" }); showToday(); } catch (err) { view.append(errorBox(err)); }
+  };
+  return [
+    h("h1", {}, "Explore", x.label ? h("span", { class: "muted small" }, ` · ${x.label}`) : null),
+    x.problem
+      ? h("ul", { class: "plain" }, problemLine(x.problem.title, x.problem.url,
+          `${x.problem.rating ?? "unrated"} · ${x.reason} · ${x.logged}/${x.per_week} this week`,
+          { name: x.problem.title, url: x.problem.url, rating: x.problem.rating, kind: "core" }),
+        h("li", {}, h("button", { class: "link small", onclick: skip }, "skip")))
+      : h("p", { class: "line muted" }, x.message),
+    x.problem ? why(`Within ±${x.problem.window} of your level, never attempted, not a contest-only topic, well rated by LeetCode users. Log it and the next one appears, up to ${x.per_week} a week; next week picks another subpattern.`) : null,
+  ];
 }
 
 // Contest goal (contests.py): rating vs the approximate Knight cutoff, and a nudge when there's no recent contest.
@@ -273,8 +306,8 @@ async function showProgress() {
           h("span", { class: e.solved && !e.wrong && !e.hint && !e.reason ? "ok" : "bad" },
             `${e.date} · ${e.solved ? (e.reason || (e.wrong ? `${e.wrong} wrong` : "clean")) : `miss${e.reason ? " · " + e.reason : ""}`}`)))),
       h("a", { class: "link secondary", href: "#entries" }, "Edit entries")),
-    h("details", { class: "data" }, h("summary", {}, "Data: your level · import history · topic tags"),
-      levelSection(p.level), importSection(p.imported), tagSection()),
+    h("details", { class: "data" }, h("summary", {}, "Data: your level · weekly plan · import history · topic tags"),
+      levelSection(p.level), planSettings(p.settings), importSection(p.imported), tagSection()),
   );
   fillChecklist(document.getElementById("checklist"));
 }
@@ -323,6 +356,24 @@ async function fillChecklist(section) {
     h("div", { class: "row" }, patternSelect, labelInput,
       h("button", { class: "link", onclick: () => labelInput.value.trim() &&
         edit({ op: "add", label: labelInput.value, pattern: patternSelect.value }) }, "Add")));
+}
+
+// Weekly plan settings (settings.py): the biweekly date and the virtual-contest skip.
+function planSettings(st) {
+  const anchor = h("input", { type: "date", value: st.biweekly_anchor || "" });
+  const skip = h("input", { type: "checkbox" }); skip.checked = st.skip_virtual_on_biweekly;
+  const status = h("span", { class: "small muted" });
+  const save = async () => {
+    try {
+      await api("/api/settings", { method: "PUT", body: { biweekly_anchor: anchor.value || null, skip_virtual_on_biweekly: skip.checked } });
+      status.textContent = " saved";
+    } catch (err) { status.textContent = ` ${err.message}`; }
+  };
+  return h("div", {},
+    h("h2", {}, "Weekly plan"),
+    h("p", { class: "small muted" }, "Date of any biweekly contest (empty = your last logged one, else a built-in date)."),
+    h("div", { class: "row" }, anchor, h("button", { class: "link", onclick: save }, "Save"), status),
+    h("label", { class: "small" }, skip, " Skip the virtual contest on biweekly weeks"));
 }
 
 // Your level (settings.py): what explore suggestions aim at. The app never estimates it.

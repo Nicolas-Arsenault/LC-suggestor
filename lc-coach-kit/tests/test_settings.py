@@ -17,10 +17,14 @@ def test_missing_file_means_defaults_and_update_round_trips(tmp_path):
     p = tmp_path / "settings.json"
     assert S.load(p) == S.DEFAULTS
     S.update(p, {"level": 1650})
-    assert json.loads(p.read_text()) == {"level": 1650} and S.load(p)["level"] == 1650
+    assert json.loads(p.read_text()) == {**S.DEFAULTS, "level": 1650} and S.load(p)["level"] == 1650
+    S.update(p, {"biweekly_anchor": "2026-12-19", "skip_virtual_on_biweekly": False})
+    assert S.load(p) == {"level": 1650, "biweekly_anchor": "2026-12-19", "skip_virtual_on_biweekly": False}
 
 
-@pytest.mark.parametrize("bad", [{"level": 799}, {"level": 3501}, {"level": True}, {"level": "1600"}, {"x": 1}])
+@pytest.mark.parametrize("bad", [{"level": 799}, {"level": 3501}, {"level": True}, {"level": "1600"}, {"x": 1},
+                                 {"biweekly_anchor": "2026-02-30"}, {"biweekly_anchor": "19/12/2026"},
+                                 {"biweekly_anchor": 20261219}, {"skip_virtual_on_biweekly": "yes"}])
 def test_invalid_settings_rejected_and_not_written(tmp_path, bad):
     p = tmp_path / "settings.json"
     with pytest.raises(StoreError):

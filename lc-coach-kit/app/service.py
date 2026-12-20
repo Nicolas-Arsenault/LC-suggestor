@@ -21,7 +21,8 @@ import threading
 from datetime import date, datetime
 from typing import Callable
 
-from . import catalog, checklist, classify, contests, dashboard_md, lc_profile, llm, queue, settings, stats, store, tags
+from . import (catalog, checklist, classify, contests, dashboard_md, explore, lc_profile, llm, plan, queue, settings,
+               stats, store, tags)
 from . import config as config_mod
 from .config import DataPaths
 from .patterns import PATTERNS, RatingsIndex, normalize_slug, patterns_for_entry
@@ -320,6 +321,106 @@ class Coach:
         """Free text → draft entry fields for the user to confirm. Nothing is saved."""
         return llm.parse_free_text(self._require_cli(), text, prefill or {})
 
+    # ---------- explore suggestion (explore.py; state in app_state.explore) ----------
+    def _explore_exclude(self, log: dict, state: CoachState) -> set[str]:
+        """Never suggest: anything in your log, your imported LeetCode solves, or already shown by the app."""
+        return ({self._slug(e) for e in log["entries"]} | set(self._solved_doc().get("solved", {}))
+                | set(state.served))
+
+    def _explore_find(self, sub_id: str, log: dict, state: CoachState) -> tuple[list[dict], int]:
+        return explore.find(sub_id, self.level()["level"], list(self.index.by_slug.values()), self._classes(),
+                            self._tags(), self._catalog(), self._explore_exclude(log, state))
+
+    def _explore_refresh(self, log: dict, state: CoachState) -> bool:
+        """Advance this week's explore state in place; True when it changed (the caller saves).
+        New week → choose the item. Open pick logged → mark it. No open pick and fewer than per_week logged →
+        add the best candidate (and mark it served, so it's never suggested twice). When the item has no
+        candidate left mid-week, the next ranked item takes over (`tried` = items used this week)."""
+        cfg, today = config_mod.EXPLORE, self.today()
+        ex = state.explore
+        week = explore.week_start(today).isoformat()
+        changed = False
+        def choose(tried: list[str]) -> None:
+            """Set the week's item: the first ranked one, not tried this week, that has candidates."""
+            history = list(state.explore.get("history") or [])
+            ranked = [i for i in explore.rank_items(self.checklist_view(), history[-cfg.cooldown_weeks:])
+                      if i["id"] not in tried]
+            item = explore.choose_item(ranked, lambda sid: bool(self._explore_find(sid, log, state)[0]))
+            if item:
+                history = (history + [item["id"]])[-cfg.history_keep:]
+                tried = tried + [item["id"]]
+            state.explore.update({"subpattern": item["id"] if item else None,
+                                  "label": item["label"] if item else None,
+                                  "reason": explore.reason_for(item) if item else None,
+                                  "history": history, "tried": tried})
+
+        if ex.get("week") != week:
+            ex = state.explore = {"week": week, "picks": [], "history": list(ex.get("history") or [])}
+            choose([])
+            changed = True
+        attempted = {self._slug(e): e["date"] for e in log["entries"]}
+        for pick in ex["picks"]:
+            if pick["status"] == "open" and attempted.get(pick["slug"], "") >= pick["date"]:
+                pick["status"], changed = "logged", True
+        open_pick = any(p["status"] == "open" for p in ex["picks"])
+        logged = sum(p["status"] == "logged" for p in ex["picks"])
+        if ex["subpattern"] and not open_pick and logged < cfg.per_week:
+            found, _ = self._explore_find(ex["subpattern"], log, state)
+            if not found:                       # this item ran out: the next ranked one takes over
+                choose(list(ex.get("tried") or [ex["subpattern"]]))
+                changed = True
+                found = self._explore_find(ex["subpattern"], log, state)[0] if ex["subpattern"] else []
+            if found:
+                ex["picks"].append({"slug": found[0]["slug"], "date": today.isoformat(), "status": "open"})
+                state.served[found[0]["slug"]] = "explore"
+                changed = True
+        return changed
+
+    def explore_view(self) -> dict:
+        """{subpattern, label, reason, logged, per_week, problem: {slug, title, rating, url, window} | null,
+        message}. Advances and saves the weekly state (see _explore_refresh)."""
+        with self.lock:
+            log, state = self._log(), self._state()
+            if self._explore_refresh(log, state):
+                save_state(self.paths.coach_log, state)
+        ex, cfg = state.explore, config_mod.EXPLORE
+        logged = sum(p["status"] == "logged" for p in ex["picks"])
+        out = {"subpattern": ex["subpattern"], "label": ex["label"], "reason": ex["reason"],
+               "logged": logged, "per_week": cfg.per_week, "problem": None, "message": None}
+        open_pick = next((p for p in ex["picks"] if p["status"] == "open"), None)
+        if open_pick:
+            r = self.index.by_slug.get(open_pick["slug"]) or {}
+            rating = r.get("rating")
+            lv = self.level()["level"]
+            out["problem"] = {"slug": open_pick["slug"], "title": r.get("title", open_pick["slug"]),
+                              "rating": rating, "url": f"https://leetcode.com/problems/{open_pick['slug']}/",
+                              "window": cfg.window if rating is None or abs(rating - lv) <= cfg.window
+                              else cfg.wide_window}
+        elif not ex["subpattern"]:
+            out["message"] = "No problem found near your level for any unexplored subpattern."
+        elif logged >= cfg.per_week:
+            out["message"] = f"Done for this week: {logged} {ex['label']} problems."
+        else:
+            out["message"] = f"No more problems found for {ex['label']} near your level."
+        return out
+
+    def skip_explore(self) -> dict:
+        """Skip the open suggestion (it stays served, so it won't come back) and return the next."""
+        with self.lock:
+            log, state = self._log(), self._state()
+            self._explore_refresh(log, state)              # a new week may not be set up yet
+            pick = next((p for p in state.explore.get("picks", []) if p["status"] == "open"), None)
+            if pick is None:
+                raise KeyError("no open explore suggestion")
+            pick["status"] = "skipped"
+            save_state(self.paths.coach_log, state)
+        return self.explore_view()
+
+    # ---------- weekly plan (plan.py) ----------
+    def plan_view(self, day: date | None = None) -> dict:
+        return plan.week(day or self.today(), self.today(), self._contests(), self._solved_on(), self._settings(),
+                         config_mod.PLAN, config_mod.KNIGHT)
+
     # ---------- read views ----------
     def today_view(self) -> dict:
         log = self._log()
@@ -332,6 +433,9 @@ class Coach:
             "due_count": due_total,
             "daily_reviews": config_mod.QUEUE.daily_reviews,
             "upsolve": contests.upsolve_queue(cs, self._solved_on(log), config_mod.KNIGHT),
+            "explore": self.explore_view(),
+            "coverage": self.checklist_view()["summary"],
+            "plan": self.plan_view(),
         }
 
     def progress_view(self) -> dict:
@@ -352,6 +456,7 @@ class Coach:
             "classify": self.classify_status(),
             "imported": self.imported_view(log),
             "level": self.level(),
+            "settings": self._settings(),
             "live_count": len(live),
             "history_count": len(history),
         }

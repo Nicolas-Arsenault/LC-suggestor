@@ -32,10 +32,10 @@ def test_old_state_keys_are_ignored_on_load_and_preserved_on_save(tmp_path):
 def test_save_creates_the_file(tmp_path):
     p = tmp_path / "new.json"
     st.save_state(p, st.CoachState(served={"x": "contest"}))
-    assert json.loads(p.read_text()) == {"app_state": {"served": {"x": "contest"}, "archived": {}}}
+    assert json.loads(p.read_text()) == {"app_state": {"served": {"x": "contest"}, "archived": {}, "explore": {}}}
 
 
-@pytest.mark.parametrize("bad", ["nope", {"served": []}, {"archived": "x"}])
+@pytest.mark.parametrize("bad", ["nope", {"served": []}, {"archived": "x"}, {"explore": []}])
 def test_invalid_state_rejected(bad):
     with pytest.raises(StoreError):
         st.CoachState.from_dict(bad)
