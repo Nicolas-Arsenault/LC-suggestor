@@ -8,9 +8,13 @@ Source: LeetCode Discuss (no official API docs; what leetcode.com/discuss uses, 
     ugcArticleDiscussionArticles(orderBy: MOST_RECENT, keywords: [""], tagSlugs: ["interview"],
                                  skip, first) { totalNum edges { node { title topicId createdAt tags } } }
     ugcArticleDiscussionArticle(topicId) { content }
-At most 3,000 posts are listed (about 7.5 months back on 2026-12-08). Its company filter is
-unreliable, so posts are kept when a big-tech company (HeatConfig.companies, Meta also as
-"facebook") appears in a tag slug, tag name or the title.
+Each listing returns at most 3,000 posts, so the miner reads several (user, 2026-12-08: "as many
+interview reports as possible"): the `interview` tag (≈ 7.5 months back) plus every company's own
+tag (COMPANY_TAGS; e.g. `google` reaches 2024-05, `facebook` 2022), up to max_age_days (365).
+Probed 2026-12-08: the `meta` tag returns unrelated contest posts, so Meta is listed via `facebook`.
+Tag filtering isn't trusted: a post is kept only when a big-tech company (HeatConfig.companies,
+Meta also as "facebook") appears as a word in its tag slugs/names or title. A refresh stops each
+listing at its first page with stored posts and no new big-tech ones.
 
 Extraction: the Claude CLI reads posts in chunks and returns, per post, the coding problems with the
 LeetCode slug only when confident (checked against the catalog; unknown slugs are dropped) and
@@ -42,11 +46,15 @@ LIST_QUERY = ("query q($orderBy: ArticleOrderByEnum, $keywords: [String]!, $tagS
               "createdAt tags { slug name } } } } }")
 POST_QUERY = "query q($topicId: ID!) { ugcArticleDiscussionArticle(topicId: $topicId) { content } }"
 PAGE = 50
-MAX_POSTS = 3000
+MAX_POSTS = 3000            # the API's cap per listing
 CONTENT_CHARS = 4000
-CHUNK = 6
+CHUNK = 8                   # posts per CLI call
 MAX_ERRORS = 3
+BOOST_DAYS = 180            # reports this recent boost a mock pick; older ones still give follow-ups
 ALIASES = {"Meta": ("meta", "facebook")}
+# Discuss tag slug per company (probed 2026-12-08); a slug that doesn't exist only costs requests,
+# since posts are filtered client-side anyway.
+COMPANY_TAGS = {"Meta": "facebook", "Adobe": "adobe-2"}
 
 ExtractFn = Callable[[list[dict]], dict[str, list[dict]]]
 
@@ -65,8 +73,42 @@ def company_of(node: dict, companies: tuple[str, ...]) -> str | None:
     return None
 
 
+def sources(companies: tuple[str, ...]) -> list[str]:
+    """Tag slugs to list: the shared `interview` tag, then each company's."""
+    return ["interview"] + [COMPANY_TAGS.get(c, c.lower()) for c in companies]
+
+
+def quality(doc: dict, today: date) -> dict:
+    """How useful the mined data is: per company, coding questions found, mapped to a LeetCode slug."""
+    posts = doc.get("posts", {})
+    done = [p for p in posts.values() if p.get("extracted") is not None]
+    coding = [p for p in done if p["extracted"]]
+    items = [i for p in coding for i in p["extracted"]]
+    mapped = [i for i in items if i.get("slug")]
+    per = {}
+    for p in posts.values():
+        c = per.setdefault(p["company"], {"posts": 0, "coding": 0, "mapped": 0})
+        c["posts"] += 1
+        c["coding"] += bool(p.get("extracted"))
+        c["mapped"] += sum(1 for i in p.get("extracted") or [] if i.get("slug"))
+    dates = sorted(p["date"] for p in posts.values())
+    recent = sum(1 for p in posts.values() if (today - date.fromisoformat(p["date"])).days <= BOOST_DAYS)
+    return {"posts": len(posts), "extracted": len(done), "with_coding": len(coding),
+            "questions": len(items), "mapped": len(mapped),
+            "with_followups": sum(1 for i in items if i.get("follow_ups")),
+            "problems": len({i["slug"] for i in mapped}), "recent_posts": recent,
+            "range": [dates[0], dates[-1]] if dates else None,
+            "per_company": dict(sorted(per.items(), key=lambda kv: -kv[1]["posts"]))}
+
+
 def load(path: Path) -> dict:
     return load_json(path) if path.exists() else {"fetched": None, "posts": {}}
+
+
+def recent_count(reps: list[dict], today: date, company: str = "") -> int:
+    """Reports within BOOST_DAYS (and of `company` when given): what boosts a mock pick."""
+    return sum(1 for r in reps if (not company or r["company"] == company)
+               and (today - date.fromisoformat(r["date"])).days <= BOOST_DAYS)
 
 
 def by_slug(doc: dict) -> dict[str, list[dict]]:
@@ -87,8 +129,10 @@ def by_slug(doc: dict) -> dict[str, list[dict]]:
 class MineStatus:
     running: bool = False
     phase: str = ""          # listing | fetching | extracting
+    source: str = ""         # the tag being listed
     listed: int = 0
     fetched: int = 0
+    to_fetch: int = 0
     extracted: int = 0
     to_extract: int = 0
     errors: int = 0
@@ -102,7 +146,7 @@ class MineStatus:
 class ReportMiner:
     path: Path
     companies: tuple[str, ...]
-    max_age_days: int = 240
+    max_age_days: int = 365
     delay: float = 1.0
     post: PostJSON = urllib_post_json
     sleep: Callable[[float], None] = time.sleep
@@ -126,36 +170,60 @@ class ReportMiner:
         return True
 
     def _save(self, doc: dict) -> None:
+        """Merge into the file as it is NOW, never overwrite it: another miner (the app's weekly job
+        and a manual run) may have added posts or extractions since this one loaded it."""
         with self._lock:
-            save_json_atomic(self.path, doc)
+            cur = load(self.path)
+            for tid, p in doc["posts"].items():
+                old = cur["posts"].get(tid)
+                if old is None or (old.get("extracted") is None and p.get("extracted") is not None):
+                    cur["posts"][tid] = p
+            for tid, p in cur["posts"].items():          # pick up the other miner's work too
+                if tid not in doc["posts"] or (doc["posts"][tid].get("extracted") is None and p.get("extracted") is not None):
+                    doc["posts"][tid] = p
+            cur["fetched"] = max(filter(None, [cur.get("fetched"), doc.get("fetched")]), default=None)
+            save_json_atomic(self.path, cur)
 
     def _list(self, known: set[str]) -> list[dict]:
-        """New big-tech posts, newest first; stops at known posts' region or max age."""
-        out, skip = [], 0
+        """New big-tech posts from every source (see module doc), deduped by topic id."""
+        out: dict[str, dict] = {}
+        for tag in sources(self.companies):
+            self.status.source = tag
+            self._list_one(tag, known, out)
+        return sorted(out.values(), key=lambda p: p["date"], reverse=True)
+
+    def _list_one(self, tag: str, known: set[str], out: dict[str, dict]) -> None:
+        """One listing, newest first, until max age, its 3,000 cap, or a page of only stored posts."""
+        skip = 0
         while skip < MAX_POSTS:
-            if skip:
-                self.sleep(self.delay)
+            self.sleep(self.delay)
             data = self.post(GRAPHQL_URL, {"query": LIST_QUERY, "variables": {
-                "orderBy": "MOST_RECENT", "keywords": [""], "tagSlugs": ["interview"], "skip": skip, "first": PAGE}},
+                "orderBy": "MOST_RECENT", "keywords": [""], "tagSlugs": [tag], "skip": skip, "first": PAGE}},
                 headers(), 30)
             edges = ((data.get("data") or {}).get("ugcArticleDiscussionArticles") or {}).get("edges") or []
             if not edges:
-                break
-            old = False
+                return
+            old, hits, new = False, 0, 0
             for e in edges:
                 n = e["node"]
                 d = datetime.fromisoformat(n["createdAt"]).date()
                 if (self.today() - d).days > self.max_age_days:
-                    old = True
-                    break
+                    old = True          # newest first: everything after is older (pinned posts aside)
+                    continue
+                tid = str(n["topicId"])
+                if tid in known:
+                    hits += 1
+                    continue
                 c = company_of(n, self.companies)
-                if c and str(n["topicId"]) not in known:
-                    out.append({"topic": str(n["topicId"]), "title": n["title"], "company": c, "date": d.isoformat()})
+                if c and tid not in out:
+                    out[tid] = {"topic": tid, "title": n["title"], "company": c, "date": d.isoformat()}
+                    new += 1
             self.status.listed = len(out)
-            if old:
-                break
+            # Refresh: a page with stored posts and nothing new means we've reached last run's region.
+            # (Non-big-tech posts are never stored, so they can't signal that.)
+            if old or (hits and not new):
+                return
             skip += PAGE
-        return out
 
     def _run(self, extract: ExtractFn | None, valid: set[str]) -> None:
         try:
@@ -163,6 +231,7 @@ class ReportMiner:
             self.status.phase = "listing"
             new = self._list(set(doc["posts"]))
             self.status.phase = "fetching"
+            self.status.to_fetch = len(new)
             for i, p in enumerate(new):
                 self.sleep(self.delay)
                 data = self.post(GRAPHQL_URL, {"query": POST_QUERY, "variables": {"topicId": p["topic"]}}, headers(), 30)
@@ -178,6 +247,8 @@ class ReportMiner:
                 self._extract(doc, extract, valid)
         except TagFetchError as exc:
             self.status.stopped_reason = f"stopped: {exc}"
+        except Exception as exc:   # network / bad JSON: record it; stored posts are kept for the next run
+            self.status.stopped_reason = f"stopped: {type(exc).__name__}: {exc}"[:300]
         finally:
             self.status.running = False
 
@@ -189,7 +260,10 @@ class ReportMiner:
         streak = 0
         for i in range(0, len(todo), CHUNK):
             chunk = [{"topic": t, "company": doc["posts"][t]["company"], "title": doc["posts"][t]["title"],
-                      "content": doc["posts"][t]["content"]} for t in todo[i:i + CHUNK]]
+                      "content": doc["posts"][t]["content"]} for t in todo[i:i + CHUNK]
+                     if doc["posts"][t].get("extracted") is None]     # another miner may have done it
+            if not chunk:
+                continue
             try:
                 got = extract(chunk)
                 streak = 0
@@ -213,3 +287,43 @@ class ReportMiner:
     def join(self, timeout: float | None = None) -> None:
         if self._thread:
             self._thread.join(timeout)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m app.reports [data_dir]`: resume mining in the foreground (list new posts, fetch,
+    then extract every unread post with the Claude CLI), printing progress. Safe to stop any time
+    (Ctrl-C): each batch of CHUNK posts is saved as soon as it's read, so a rerun continues where
+    this one stopped. Don't run it while ./run.sh is mining too (saves merge, but CLI calls double)."""
+    import json
+    import sys
+    from .config import DataPaths
+    from .llm import ClaudeCLI
+    from .service import Coach
+
+    argv = sys.argv[1:] if argv is None else argv
+    coach = Coach(DataPaths(Path(argv[0])) if argv else DataPaths(), cli=ClaudeCLI())
+    if not coach.llm_available():
+        print("the Claude Code CLI isn't available: posts can be fetched but not read")
+    coach.start_report_mining()
+    try:
+        last = None
+        while coach.report_miner.status.running:
+            s = coach.report_miner.status
+            cur = (s.phase, s.source, s.fetched, s.extracted)
+            if cur != last:
+                print(f"\r{s.phase} {s.source}: listed {s.listed}, fetched {s.fetched}/{s.to_fetch}, "
+                      f"read {s.extracted}/{s.to_extract}", end="", flush=True)
+                last = cur
+            time.sleep(5)
+    except KeyboardInterrupt:
+        print("\nstopped: progress up to the last saved batch is kept; rerun to continue")
+        return 130
+    print("\n" + (coach.report_miner.status.stopped_reason or "done"))
+    q = quality(load(coach.paths.interview_reports), coach.today())
+    q.pop("per_company")
+    print(json.dumps(q))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

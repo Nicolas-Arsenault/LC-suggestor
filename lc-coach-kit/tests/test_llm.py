@@ -134,3 +134,11 @@ def test_pick_focus_prompt_is_bounded_to_candidates():
     assert llm.pick_focus(cli, cands, "stack_monotonic", 2, "RUBRIC") == ["p1", "p2"]
     prompt = cli.prompts[0]
     assert "Stack / monotonic stack" in prompt and "RUBRIC" in prompt and "p2 | Problem 2 | 1650" in prompt
+
+
+def test_parse_free_text_keeps_mock_topic_from_prefill():
+    """Bug: logging a mock through free text dropped "Mock" → readiness criterion 5 never counted it."""
+    cli = StubCLI({"name": "", "kind": "core", "solved": True, "wrong": 0, "time": 30, "hint": False,
+                   "reason": "", "topics": ["Stack", "Heap"], "note": "", "felt": ""})
+    d = llm.parse_free_text(cli, "went fine", {"name": "X", "topics": ["Mock", "Parsing"]})
+    assert d["topics"][0] == "Mock" and "Stack" in d["topics"]

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -208,14 +209,16 @@ def run_tests(code: str, cases: list[tuple[list, object]], any_order: bool = Fal
 
 
 ASSERT_HARNESS = r'''
-import json, signal, sys
+import json, os, signal, sys
 sys.setrecursionlimit(100000)
 payload = json.load(sys.stdin)
+# Results go to a file the solution doesn't know about, never stdout (which the solution can print to).
+_out = open(os.path.join(os.getcwd(), payload["results"]), "a")
 ns = {}
 exec(payload["header"], ns)
 exec(open("solution.py").read(), ns)
 ns["candidate"] = eval(payload["entry"], ns)
-class _Timeout(Exception):
+class _Timeout(BaseException):      # BaseException: a solution's `except Exception` can't swallow it
     pass
 def _alarm(signum, frame):
     raise _Timeout()
@@ -233,7 +236,8 @@ for i, stmt in enumerate(payload["asserts"]):
         status, err = "fail", f"{type(exc).__name__}: {str(exc)[:200]}"
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
-    print("__CASE__" + json.dumps({"i": i, "status": status, "error": err}), flush=True)
+    _out.write(json.dumps({"i": i, "status": status, "error": err}) + "\n")
+    _out.flush()
 '''
 
 
@@ -249,19 +253,22 @@ def run_asserts(code: str, header: str, entry: str, asserts: list[str], timeout:
     with tempfile.TemporaryDirectory(prefix="lc-mock-") as tmp:
         Path(tmp, "solution.py").write_text(code)
         Path(tmp, "harness.py").write_text(ASSERT_HARNESS)
+        results = f"results-{secrets.token_hex(8)}.jsonl"     # unguessable: the solution can't forge it
         try:
             proc = subprocess.run([sys.executable, "-I", "harness.py"], cwd=tmp, timeout=total_timeout,
                                   input=json.dumps({"header": header, "entry": entry, "asserts": asserts,
-                                                    "timeout": timeout}),
+                                                    "timeout": timeout, "results": results}),
                                   capture_output=True, text=True, env={})
-            stdout, stderr = proc.stdout, proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            stdout = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stderr = proc.stderr
+        except subprocess.TimeoutExpired:
             stderr, err_all = "", "timeout"
-        for line in stdout.splitlines():
-            if line.startswith("__CASE__"):
-                c = json.loads(line[len("__CASE__"):])
-                seen[c["i"]] = c
+        res = Path(tmp, results)
+        for line in (res.read_text().splitlines() if res.exists() else []):
+            try:
+                c = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            seen[c["i"]] = c
         if not seen and not err_all:
             err_all = (stderr.strip().splitlines() or ["no output"])[-1][:300]
     for i, a in enumerate(asserts):

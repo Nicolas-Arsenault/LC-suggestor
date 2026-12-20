@@ -67,7 +67,7 @@ async function progressGraphs() {
     out.append(h("p", { class: "muted small" }, "Mock rubric scores (1–4) per axis."),
       lineChart(Object.keys(AXIS_LABELS).map((a) => ({ name: AXIS_LABELS[a], color: AXIS_COLORS[a],
         points: mocks.filter((m) => m.scores[a]).map((m) => ({ x: m.date, y: m.scores[a],
-          label: `${m.scores[a]}/4 · ${m.title} · ${m.verdict || ""}` })) })),
+          label: `${m.scores[a]}/4 · ${m.kind === "human" ? "human · " : ""}${m.title} · ${m.verdict || ""}` })) })),
         { yMin: 1, yMax: 4, yTicks: [1, 2, 3, 4] }));
   } else out.append(h("p", { class: "muted small" }, "Mock scores appear here after your first mock."));
   return out;
@@ -86,6 +86,10 @@ wrapRoute("today", async () => {
   const st = await api("/api/mock/status");
   if (st.active) return h("p", { class: "notice" }, "A mock is in progress. ", h("a", { class: "link", href: "#mock" }, "Resume it"));
   if (!st.due.due) return null;
-  return h("p", { class: "notice" }, `Mock due (${st.due.this_week}/${st.due.per_week} this week). `,
-    h("a", { class: "link", href: "#mock" }, "Start a mock interview"));
+  const card = h("p", { class: "notice" }, `Mock suggested (${st.due.this_week}/${st.due.per_week} this week, optional). `,
+    h("a", { class: "link", href: "#mock" }, "Start one or log a human mock"), " · ",
+    h("button", { class: "link secondary", onclick: async () => {
+      await api("/api/mock/skip-week", { method: "POST" }); card.remove();
+    } }, "Skip this week"));
+  return card;
 });

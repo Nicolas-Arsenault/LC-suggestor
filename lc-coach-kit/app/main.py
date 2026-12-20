@@ -155,6 +155,15 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
     def mock_start(body: dict[str, Any] = Body(default={})) -> dict:
         return guard(coach.mock_start, str(body.get("company") or ""))
 
+    @app.post("/api/mock/skip-week")
+    def mock_skip_week() -> dict:
+        return guard(coach.mock_skip_week)
+
+    @app.post("/api/mock/human")
+    def mock_human(body: dict[str, Any] = Body(...)) -> dict:
+        """Log a mock done with a person: {date, company, title, url, rating, scores{axis: 1-4}, verdict, notes}."""
+        return guard(coach.mock_log_human, body)
+
     @app.get("/api/mock/{mid}")
     def mock_get(mid: str) -> dict:
         return guard(coach.mock_get, mid)

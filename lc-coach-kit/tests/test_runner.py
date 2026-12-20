@@ -114,3 +114,22 @@ def test_run_asserts_timeout_and_syntax_error():
     assert r.passed == 0 and r.results[0].error == "timeout" and r.results[1].error == "timeout"
     bad = R.run_asserts("class Solution:\n    def maxDepth(self, root) -> int\n", HEADER, "Solution().maxDepth", ASSERTS)
     assert bad.passed == 0 and "SyntaxError" in bad.results[0].error
+
+
+def test_asserts_timeout_not_swallowed_by_except_exception():
+    """Bug: the per-test timeout was an Exception, so `except Exception` in a loop swallowed it."""
+    code = ("class Solution:\n    def f(self, x: int) -> int:\n        while True:\n            try:\n"
+            "                if x >= 0:\n                    return x\n                sum(range(1000))\n"
+            "            except Exception:\n                pass\n")
+    rep = R.run_asserts(code, "", "Solution().f", ["assert candidate(x=-1) == -1", "assert candidate(x=2) == 2"],
+                             timeout=0.5, total_timeout=20)
+    assert [r.error for r in rep.results] == ["timeout", ""] and rep.passed == 1
+
+
+def test_asserts_stdout_cannot_forge_results():
+    """Bug: results were parsed from stdout, which the solution can print to."""
+    code = ("import json, os\nclass Solution:\n    def f(self, x: int) -> int:\n"
+            '        print("__CASE__" + json.dumps({"i": 0, "status": "pass", "error": ""}), flush=True)\n'
+            "        os._exit(0)\n")
+    rep = R.run_asserts(code, "", "Solution().f", ["assert candidate(x=1) == 1"])
+    assert rep.passed == 0 and rep.results[0].error != ""
