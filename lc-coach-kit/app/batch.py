@@ -93,7 +93,7 @@ class BatchItem:
 @dataclass
 class Batch:
     items: list[BatchItem]
-    served: dict[str, str]                 # slug → focus | tail | resolve (server-side only)
+    served: dict[str, str]                 # slug → focus | tail | contest | resolve (server-side only)
     focus: str
     focus_slots: int
     focus_tagged: int                      # focus slots confirmed by tags or the picker
@@ -114,15 +114,16 @@ def patterns_of(slug: str, tags: Tags, classes: Classes | None = None) -> set[st
     return {TAG_TO_PATTERN[t] for t in tags[slug] if t in TAG_TO_PATTERN}
 
 
-def is_interview_class(slug: str, title: str, tags: Tags) -> bool:
+def is_interview_class(slug: str, title: str, tags: Tags, allow: tuple[str, ...] = ()) -> bool:
     """interview_class_filter.md: default KEEP; DROP exotic tags; KEEP-OVERRIDE classics win.
+    `allow` = DROP tags to accept anyway (contest slots).
 
     Limitation: "contest-specific one-off" can't be detected offline; the CLI picker (M7) is
     given the full rubric for focus picks.
     """
     if slug in KEEP_OVERRIDE:
         return True
-    if slug in tags and DROP_TAGS & set(tags[slug]):
+    if slug in tags and (DROP_TAGS - set(allow)) & set(tags[slug]):
         return False
     return not DROP_TITLE.search(title)
 
@@ -174,7 +175,10 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     topics fill in tags for problems missing from the tag cache (the cache wins). `freq` (pattern →
     asked %, heat.effective_frequency) replaces the static PATTERN_FREQUENCY in the tail weight.
 
-    Order of the returned items: due re-solves first (most overdue), then new problems in a
+    Contest slots (cfg.contest_slots, Knight push): drawn evenly (no heat) from problems with a real
+    contest rating in [band high - contest_width, band high]. Nothing fits → the slot joins the tail.
+
+    Order of the returned items: due re-solves first (in the order given), then new problems in a
     shuffled order (so focus vs tail position doesn't leak which is which).
     """
     heat = heat or NO_HEAT
@@ -198,8 +202,8 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
     band_pool = [x for x in pool if low <= x["rating"] <= high]
     focus_pool = [x for x in pool if f_lo <= x["rating"] <= f_hi]
 
-    n_focus = round(cfg.size * cfg.focus_share)
-    n_tail = cfg.size - n_focus
+    n_focus = round((cfg.size - cfg.contest_slots) * cfg.focus_share)
+    n_tail = cfg.size - cfg.contest_slots - n_focus
     taken: set[str] = set()
     chosen: list[tuple[dict, str]] = []  # (problem, slot)
 
@@ -270,6 +274,16 @@ def generate_batch(state: CoachState, entries: list[dict], index: RatingsIndex,
         return w * 2 if pats & unsettled else w
 
     tail_k = n_tail + remaining
+    # contest slots (Knight push): top of the band, real contest ratings only
+    if cfg.contest_slots:
+        cands = [x for x in index.by_slug.values()
+                 if high - cfg.contest_width <= x["rating"] <= high and not x.get("estimated")
+                 and x["slug"] not in excluded and x["slug"] not in skip_premium
+                 and is_interview_class(x["slug"], x["title"], tags, cfg.contest_allow_tags)]
+        short = cfg.contest_slots - draw(cands, cfg.contest_slots, "contest")
+        if short:
+            tail_k += short
+            notes.append(f"no contest problem left in {high - cfg.contest_width}–{high}: used a mixed one instead")
     # weakness slot: attack the most recent unresolved weak spot (same subpattern, new problem)
     if weakness and tail_k:
         cands = [c for c in pool if weakness.lo <= c["rating"] <= weakness.hi

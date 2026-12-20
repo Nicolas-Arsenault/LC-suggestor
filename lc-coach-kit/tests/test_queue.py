@@ -4,7 +4,7 @@ import pytest
 
 from app import store
 from app.patterns import RatingsIndex
-from app.queue import build_queue, due_items
+from app.queue import build_queue, due_items, push_order
 from conftest import SAMPLE_RATINGS, make_entry
 
 IDX = RatingsIndex.from_list(SAMPLE_RATINGS)
@@ -114,3 +114,29 @@ def test_real_queue_contains_known_failures(real_data_dir):
     assert "minimum-operations-to-halve-array-sum" not in slugs
     boats = next(i for i in q if i.slug == "boats-to-save-people")
     assert boats.stage == 1
+
+
+# ---------- Knight push: order + contest seeds ----------
+SEED = {"slug": "grid-game", "name": "Grid Game", "source": "contest", "reason": "pattern",
+        "since": "2026-12-05", "due": "2026-12-06"}
+
+
+def test_push_order_contest_then_newest_recognition_miss_then_most_overdue():
+    entries = [att(1, "A", solved=False, reason="bugs"), att(2, "B", **MISS),
+               att(4, "C", solved=False, reason="state"), att(5, "D", solved=False, reason="bugs")]
+    due = due_items(build_queue(entries, IDX, [SEED]), date(2026, 12, 20))
+    assert [i.name for i in push_order(due)] == ["Grid Game", "C", "A", "B", "D"]
+
+
+def test_push_order_without_recognition_misses_keeps_the_order():
+    due = due_items(build_queue([att(2, "B", solved=False, reason="bugs"), att(1, "A", solved=False, reason="slow")], IDX),
+                    date(2026, 12, 20))
+    assert push_order(due) == due and push_order([]) == []
+
+
+def test_contest_seed_is_added_despite_an_older_clean_solve_but_not_after_a_new_one():
+    item = only([att(1, "2017. Grid Game")], coach_seed=[SEED])
+    assert item.source == "contest" and item.due == date(2026, 12, 6)
+    assert build_queue([att(5, "2017. Grid Game")], IDX, [SEED]) == []      # upsolved the same day
+    assert only([att(1, "2017. Grid Game", **MISS)], coach_seed=[SEED]).source == "log"   # never twice
+    assert only([], coach_seed=[SEED, SEED]).slug == "grid-game"

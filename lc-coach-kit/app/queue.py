@@ -15,6 +15,8 @@ drill or even a repeat core attempt all count as attempts on that problem).
 
 Seed merge: items in lc-coach-log.json `resolve_queue` whose slug has NO lc-log entry are added
 as-is (stage 0, their stored due date) so nothing the coach queued is lost. lc-log wins otherwise.
+Contest seeds (contests.seed_items, source "contest") also carry `since`: log entries OLDER than the
+contest don't answer its miss, so the question is still added unless it's already queued.
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ class QueueItem:
     attempts: int
     misses: int                # non-clean attempts on this problem (priority signal)
     last_reason: str           # fail tag of the latest non-clean attempt ("" if unknown)
-    source: str = "log"        # log | coach-seed
+    source: str = "log"        # log | coach-seed | contest
 
     def days_overdue(self, today: date) -> int:
         return (today - self.due).days
@@ -100,14 +102,17 @@ def build_queue(entries: list[dict], index: RatingsIndex | None = None,
 
     for seed in coach_seed or []:
         slug, due_s = seed.get("slug"), seed.get("due")
-        if not slug or not due_s or slug in by_slug:
+        if not slug or not due_s or any(i.slug == slug for i in items):
+            continue
+        since = seed.get("since")
+        if any(since is None or entry_date(e) >= date.fromisoformat(since) for e in by_slug.get(slug, [])):
             continue
         hit = index.by_slug.get(slug) if index else None
         items.append(QueueItem(
-            slug=slug, name=hit["title"] if hit else slug, url=_url(slug),
+            slug=slug, name=hit["title"] if hit else seed.get("name") or slug, url=_url(slug),
             rating=index.rating(slug) if index else None, stage=0,
             due=date.fromisoformat(due_s), last_attempt=None, attempts=0, misses=1,
-            last_reason="", source="coach-seed"))
+            last_reason=seed.get("reason", "") if since else "", source=seed.get("source", "coach-seed")))
 
     return sorted(items, key=lambda i: (i.due, -i.misses, i.slug))
 
@@ -115,3 +120,21 @@ def build_queue(entries: list[dict], index: RatingsIndex | None = None,
 def due_items(queue: list[QueueItem], today: date) -> list[QueueItem]:
     """Items due today or overdue (queue order preserved: most overdue first)."""
     return [i for i in queue if i.due <= today]
+
+
+RECOGNITION_REASONS = frozenset({"pattern", "state"})
+
+
+def push_order(due: list[QueueItem]) -> list[QueueItem]:
+    """Knight-push order (user decision 2026-12-17): unsolved contest questions, then the newest due
+    recognition/model miss, then everything else as it was (most overdue first).
+
+    Why: with a long backlog, "most overdue first" keeps fresh lessons waiting for weeks. Only ONE
+    recent item jumps ahead, so with 2 re-solves a batch the backlog still moves. Pure; no item is dropped.
+    """
+    contest = [i for i in due if i.source == "contest"]
+    rest = [i for i in due if i.source != "contest"]
+    recent = max((i for i in rest if i.last_reason in RECOGNITION_REASONS), key=lambda i: i.due, default=None)
+    if recent is None:
+        return contest + rest
+    return contest + [recent] + [i for i in rest if i is not recent]

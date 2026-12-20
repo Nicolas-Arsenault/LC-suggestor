@@ -103,6 +103,22 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
     def delete_entry(entry_id: str) -> dict:
         return guard(coach.delete_entry, entry_id)
 
+    @app.get("/api/contests")
+    def contests() -> dict:
+        return guard(coach.contests_view)
+
+    @app.post("/api/contests", status_code=201)
+    def add_contest(fields: dict[str, Any] = Body(...)) -> dict:
+        return guard(coach.add_contest, fields)
+
+    @app.put("/api/contests/{contest_id}/rating")
+    def rate_contest(contest_id: str, body: dict[str, Any] = Body(...)) -> dict:
+        return guard(coach.rate_contest, contest_id, body.get("rating_after"))
+
+    @app.delete("/api/contests/{contest_id}")
+    def delete_contest(contest_id: str) -> dict:
+        return guard(coach.delete_contest, contest_id)
+
     @app.get("/api/llm")
     def llm_status() -> dict:
         return {"available": coach.llm_available()}

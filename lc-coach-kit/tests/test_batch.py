@@ -4,6 +4,7 @@ from datetime import date
 import pytest
 
 from app import batch as b
+from app.config import PUSH_BATCH
 from app.patterns import RatingsIndex
 from app.queue import QueueItem
 from app.state import CoachState
@@ -185,3 +186,40 @@ def test_record_served_never_overwrites_tail():
 def test_competitive_only_topics_are_dropped(tag):
     assert not b.is_interview_class("x", "Some Problem", {"x": ["array", tag]})
     assert b.is_interview_class("y", "Some Problem", {"y": ["array", "dynamic-programming"]})
+
+
+# ---------- Knight push (config.PUSH_BATCH) ----------
+def push(seed=1, tags=None, idx=IDX, **kw):
+    return b.generate_batch(st(), [], idx, kw.pop("due", []), random.Random(seed), tags=tags or {},
+                            focus_rating=1650, cfg=PUSH_BATCH, **kw)
+
+
+def test_push_batch_is_one_focus_one_tail_one_contest():
+    for seed in range(20):
+        out = push(seed)
+        assert sorted(out.served.values()) == ["contest", "focus", "tail"]
+        rating = {i.slug: i.rating for i in out.items}
+        assert all(1650 <= rating[s] <= 1750 for s, slot in out.served.items() if slot == "contest")
+
+
+def test_contest_slot_allows_contest_topics_only_there():
+    # everything at the top of the band is number theory: only the contest slot may use it
+    tags = {p["slug"]: ["number-theory"] if p["rating"] >= 1650 else ["greedy"] for p in problems()}
+    out = b.generate_batch(st(), [], IDX, [], random.Random(1), tags=tags, focus_rating=1600, cfg=PUSH_BATCH)
+    nt = {s for s in out.served if tags[s] == ["number-theory"]}
+    assert nt == {s for s, slot in out.served.items() if slot == "contest"} and len(nt) == 1
+
+
+def test_contest_slot_skips_other_dropped_topics_and_estimated_ratings():
+    for bad in (dict(tags={p["slug"]: ["segment-tree"] for p in problems() if p["rating"] >= 1650}),
+                dict(idx=RatingsIndex.from_list([{**p, "estimated": p["rating"] >= 1650} for p in problems()]))):
+        if "idx" in bad:   # from_list may not keep the flag: set it on the index itself
+            for x in bad["idx"].by_slug.values():
+                x["estimated"] = x["rating"] >= 1650
+        out = push(**bad)
+        assert "contest" not in out.served.values()
+        assert len(out.items) == 3 and any("no contest problem left" in n for n in out.notes)
+
+
+def test_default_batch_has_no_contest_slot():
+    assert "contest" not in gen().served.values()

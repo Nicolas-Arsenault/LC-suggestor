@@ -13,10 +13,11 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/skill.py` | Per-pattern skill ratings for the current band + the interview-weighted, sticky focus choice. |
 | `app/decisions.py` | Band raise (band solve rate ≥ 50% across patterns) / lower (median pattern rating) / hold + focus hold/switch; pure `evaluate` and `apply`. |
 | `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted. |
-| `app/batch.py` | Batch generation: band → interview-class filter → 70% focus / 30% tail → due re-solves → no repeats, no labels. |
+| `app/batch.py` | Batch generation: band → interview-class filter → focus / tail / contest slots → due re-solves → no repeats, no labels. |
+| `app/contests.py` | Contest log for the Knight push (`data/contests.json`): validation, next-day re-solve seed, rating summary. |
 | `app/service.py` | `Coach`: the only read-modify-write path (lock → load → validate → save → re-decide → save state). |
 | `app/main.py` | FastAPI routes (thin) + static UI; `create_app(paths)`; `LC_DATA_DIR` env. |
-| `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries). |
+| `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries, contest). |
 | `app/llm.py` | Claude Code CLI wrapper (`claude -p … --output-format json --json-schema`), bounded digest, free-text parsing, focus picker. |
 | `app/tags.py` | Automatic, rate-limited background fetch of LeetCode topic tags → `data/tags_cache.json`. |
 | `app/readiness.py` | SPEC's 5 big-tech-ready criteria with current numbers. |
@@ -123,6 +124,42 @@ Some big-tech loops go as far as 1800–2000 difficulty, so the app keeps climbi
 - **Goal display:** `config.GoalConfig` (1800–2000). Today shows "Goal 1800–2000 · N to go", where N = 2000 − bar.
   The goal is reached when the passing bar is ≥ 2000. The readiness checklist stays as the milestone on the way.
 
+## Knight push (`config.KnightConfig`, `contests.py`; user decision 2026-12-17)
+**Why:** the user wants LeetCode's Knight badge quickly, without dropping interview prep. Their log showed that pace
+and contests were the gap, not difficulty. So the push adds volume, timing and contests, and leaves the band rules alone.
+- **Batch** (`PUSH_BATCH`, sized for ~2 h a day): 1 focus + 1 tail + 1 contest problem + 2 re-solves.
+  - The **contest slot** draws evenly (no big-tech heat) from the top 100 points of the band. Real contest ratings
+    only, no estimates. Number theory and combinatorics are allowed there and nowhere else. They're ~3–4% of problems
+    rated 1600–1900, so they show up rarely.
+  - Nothing fits → the slot becomes a tail slot, with a note.
+- **Why the top of the band and not above it:** the plan was band top to +100 (1750–1850). `tools/simulate.py`
+  (3 problems a day, 120 days, 60 paired seeds) compared readiness gains with the 4 + 2 batch:
+
+  | Contest slot | Learner starts at 1500 | 1600 | 1700 |
+  |---|---|---|---|
+  | 1750–1850 (planned) | −0.49 ± 0.08 | −0.16 ± 0.08 | +0.23 ± 0.09 |
+  | **1650–1750 (used)** | +0.41 ± 0.06 | +0.33 ± 0.08 | +0.29 ± 0.09 |
+  | no contest slot, 1 focus + 2 tail | +0.38 ± 0.07 | +0.38 ± 0.08 | +0.26 ± 0.10 |
+
+  Values are percentage points ± standard error. The gain comes from the smaller, more varied batch; the contest slot
+  itself is neutral on readiness. The learner model is invented and has no clock, so it says nothing about contest
+  speed. Problems far above a learner's level teach almost nothing in it **by construction**.
+- **Re-solve order** (`queue.push_order`): unsolved contest question, then the newest due `pattern`/`state` miss, then
+  most overdue first. Only one recent item jumps ahead, so old items still move. **Limitation:** 2 a batch doesn't
+  clear a long backlog, because new misses keep arriving.
+- **Contest log** (`data/contests.json`, git-ignored): date, name, live/virtual, rating after, and per question the link,
+  solved, minutes, wrong attempts and reason.
+  - The first unsolved question is due the next day (a `build_queue` seed with source `contest`). Its link is
+    required. A log entry on or after the contest date takes over from the seed; an older one doesn't.
+  - Linked questions are marked served, so they never return as new problems, even if the contest is deleted.
+  - Contest results **don't** change pattern ratings, the band or readiness: fresh questions have no published rating.
+    Logging the re-solve afterwards counts like any other `redo`.
+  - Invalid input or an unreadable file → 422, and nothing is written.
+- **Today** shows the rating against `target_rating` and a reminder after `remind_days` without a live contest.
+  **1850 is approximate:** Knight is the top 25% of contest ratings, so the cutoff moves.
+- **Log form:** minutes are required for new problems (`core`/`stretch`), not for re-solves, edits or the API.
+- **Turn it off:** `KnightConfig.enabled = False` restores the 6-problem batch and the old re-solve order.
+
 ## `skill.py` — pattern ratings (replaces "graduated")
 **Why:** the old rule A marked a pattern `graduated` once and never looked at it again. The app is meant to be
 continuous, so every pattern now has a rating that rises and falls with your results (user decision 2026-12-07).
@@ -223,7 +260,9 @@ then replays each problem's attempts oldest first:
 `generate_batch(state, entries, index, due, rng, tags, coach, focus_picker)` is pure and deterministic per rng.
 It returns `Batch.items` (public: title, rating, url, resolve flag only — **never a topic**) plus `served`
 (slug → focus/tail/resolve, kept server-side).
-- **Shape** (`config.BatchConfig`): 6 new problems = 4 focus + 2 tail, plus up to 2 due re-solves
+- **Shape while the Knight push is on** (`config.PUSH_BATCH`, see *Knight push*): 3 new problems = 1 focus + 1 tail +
+  1 contest, plus up to 2 due re-solves.
+- **Default shape** (`config.BATCH`): 6 new problems = 4 focus + 2 tail, plus up to 2 due re-solves
   (most overdue first) listed on top. New problems are shuffled, so their position doesn't reveal the slot.
 - **Difficulty:** focus slots come from the focus pattern's **own level** `[S, S+100]` (`skill.py`), which may sit
   below the band for a weak pattern (this replaces the stuck guard). Tail slots stay in `[low, high]`, and the 1 probe
@@ -251,11 +290,14 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## API (`app/main.py` → `app/service.py`)
 | Method | Path | Does |
 |---|---|---|
-| GET | `/api/today` | band, decision message, focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, readiness X/5 |
+| GET | `/api/today` | band, decision message (`band_message`) and its short form (`band_headline`), focus, `focus_rating` vs `focus_bar`, `focus_why`, due count, readiness X/5, `knight` (contest summary incl. `history`) |
 | GET | `/api/progress` | pattern ratings (`rating`, `attempts`, `fail_rate`, `state`, `priority`; weakest first), `bar`, `focus`, buckets (live and history), trailing rate, histories, recent 10, queue |
 | GET / POST | `/api/batch` | current batch with per-item `done`, `done_count`, `complete` / generate a new one (`?seed=` for determinism). **409** while the current batch has unlogged problems (`?force=true` overrides; API only). |
 | GET / POST | `/api/entries` | list (newest first) / add. The server sets `id`, `ts`, and defaults (`date`=today, cap 30, …); `rating`/`url` come from zerotrac when the name resolves. |
 | PUT / DELETE | `/api/entries/{id}` | edit (editable fields only) / delete. 404 for an unknown id. |
+| GET / POST | `/api/contests` | Knight summary (incl. `history`: `[{date, rating}]` per live contest with a rating, oldest first) + contest history / log a contest |
+| PUT | `/api/contests/{id}/rating` | set the rating once LeetCode publishes it. 404 for an unknown id. |
+| DELETE | `/api/contests/{id}` | remove a contest and its queued question. 404 for an unknown id. |
 | POST | `/api/import` | merge an updated `lc-log.json` copy (de-dupe by id, incoming wins). The baseline is kept. |
 
 - **Errors:** `StoreError` → 422 with a message; nothing is written. Unknown fields are rejected.
@@ -268,17 +310,36 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 ## UI (`static/`)
 Follows ui_prompt.md: one 640px column, system font, light/dark via `prefers-color-scheme`, and color used only for
 status. Each screen has one primary action.
-- **Today:** band and decision line, focus with `rating → bar` and why it was chosen, due count, then
-  **Start today's batch**, or **Continue batch · x/N logged** while one is open.
+- **Less text (user decision 2026-12-19):** the user found the screens wordy. Each line now shows one short fact;
+  the explanation sits behind a collapsed toggle (`why(...)` in `app.js`, or `more(label, ...)` for a standalone
+  line such as the batch "notes"). Nothing was removed, only folded. The band uses `BandDecision.headline`
+  (`46% solve rate · need 50%`, `collecting data · 4/15`, `Raised to …`, `Lowered to …`); the full
+  `message` stays for the toggle, the save notice and the markdown tracker.
+- **Colour (2026-12-19):** the accent is warm orange (`#c2410c` light, `#fb923c` dark; dark buttons use dark text
+  for contrast), replacing blue. The "near" status became yellow (`#a16207` text, `#eab308` bar fill) so it never
+  reads as the accent.
+- **Today:** band and its headline, focus `rating → bar`, readiness X/5 and ≈ clean %, Knight with a sparkline
+  (2+ rated live contests), due count, then **Start today's batch**, or **Continue batch · x/N logged** while one
+  is open.
 - **Batch:** title · rating · LeetCode link. A re-solve marker is the only label. A **Log** link prefills the Log form
   (kind `redo` for re-solves); once logged, the row is struck through as "✓ logged". After saving, *Back to batch*
   returns here.
 - **Log:** the structured form, primary action **Save**. M7 adds the free-text box on top.
 - **Progress:** read-only.
-  - pattern rating chips (`label · rating`, colored by state, focus outlined), weakest for interviews first
+  - **Activity** heatmap: the last 16 weeks (Monday-first columns), 5-step accent ramp by entries a day; built
+    client-side from `/api/entries`. It makes gaps in practice visible.
+  - pattern rating **bars**: sorted by rating, coloured by state, a dashed marker at the bar, focus in bold; the axis
+    runs from 50 under the weakest (not below 1400) to 100 over the bar or the best pattern
   - weakness buckets (live, or history when there are no live entries yet)
   - trailing rate, band history, the first 10 of the queue, recent 10
   - a link to **Entries** (edit/delete)
+  - **Over time** charts, then a collapsed **Data** section (history import, topic tags)
+- **Charts (`charts.js`, inline SVG, no library; user: "not stick graphs"):** monotone cubic curves (Fritsch–Carlson,
+  so a curve never shows a peak or dip the data doesn't have). One series → soft area fill and its latest value at
+  the line's end; several series (mock rubric axes) → lines without fill. Hover: a crosshair snaps to the nearest
+  date and one tooltip lists every series. A "Table" toggle keeps the numbers readable without hovering.
+  - **Contest page:** rating after each live contest, with a dashed "Knight ~target" line; under 2 rated contests,
+    a one-line placeholder instead.
 - **Safety:** all data is inserted with `textContent`, never `innerHTML`, because notes are free text.
 - **Dates:** the log form defaults to the *local* date. `toISOString()` would give the UTC date and mis-date evening solves.
 
@@ -494,7 +555,8 @@ This turns that goal into one number, and focus picks the pattern that raises it
 - **Config:** `ExpectedConfig` (`low` 1600, `high` 2000, `uncovered_factor` 0.7, `step` 100).
 
 ## Simulation (`tools/simulate.py`) — does it work?
-`.venv/bin/python tools/simulate.py [days] [seeds]` needs the real data files.
+`.venv/bin/python -m tools.simulate [days] [seeds] [per_day] [strategy ...]` needs the real data files. `coach_push` is
+the Knight-push batch (results in *Knight push*).
 - **Setup:** a synthetic learner with a **hidden** skill per subpattern (start 1500 ± 80) solves 6 problems a day.
   - Estimated problems have a true rating = estimate + N(0, 130), the measured error. The coach only sees the
     estimate.

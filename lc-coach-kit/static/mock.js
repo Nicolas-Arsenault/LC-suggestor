@@ -129,41 +129,42 @@ async function showMock() {
   } }, label);
   const r = st.reports;
   const due = kind === "ood" ? st.due_ood : st.due;
-  const noun = kind === "ood" ? "OOD mock" : "mock";
-  const skip = due.due ? h("button", { class: "link secondary", onclick: async () => {
+  const skip = due.due ? h("button", { class: "link small", onclick: async () => {
     await api("/api/mock/skip-week", { method: "POST", body: { type: kind } }); showMock();
-  } }, "Skip this week") : null;
+  } }, "skip") : null;
   const tab = (k, text) => h("button", { class: k === kind ? "primary" : "secondary", "aria-pressed": String(k === kind),
     onclick: () => { sessionStorage.setItem("lc-mock-type", k); showMock(); } }, text);
   render(
     h("h1", {}, "Mock interview"),
     h("div", { class: "row", role: "group", "aria-label": "Round type" }, tab("coding", "Coding"), tab("ood", "OOD / low-level design")),
-    h("p", { class: "line" }, due.due ? `${kind === "ood" ? "An OOD mock" : "A mock"} is suggested this week (optional). ` :
-        `${due.this_week}/${due.per_week} ${noun}s this week${due.skipped ? " · skipped" : ""}. `,
-      h("span", { class: "muted small" }, due.last ? `Last: ${due.last}. ` : ""), skip),
-    kind === "ood" ? h("p", { class: "muted small" },
+    h("p", { class: "line" }, due.due ? "Suggested this week " :
+        `${due.this_week}/${due.per_week} this week${due.skipped ? " · skipped" : ""} `,
+      h("span", { class: "muted small" }, due.last ? `· last ${due.last} ` : ""), skip),
+    h("p", { class: "muted small" }, `${kind === "ood" ? st.ood_minutes : st.minutes} min · talk aloud · nothing runs`,
+    kind === "ood" ? why(
       `${st.ood_minutes} minutes, like an Amazon-style LLD round. You get a one-line prompt ("Design a parking lot."): ` +
       "the requirements are vague on purpose, so ask out loud. Then write the core classes in Python while explaining your " +
       `choices (nothing runs). After you submit, the interviewer asks ${st.followups} follow-ups about extending the design. ` +
       `The report scores 5 rubric axes and checks which of the interviewer's requirements you covered. ` +
       `${st.ood_bank} problems in the bank, plus questions from interview reports.`)
-    : h("p", { class: "muted small" },
+    : why(
       `${st.minutes} minutes, like a real round. Read the problem, ask clarifying questions out loud, talk through your approach, ` +
       `then code while thinking out loud (nothing runs). After you submit, the interviewer asks ${st.followups} follow-ups. ` +
-      "You get a scored report: hidden tests, timings and the 4 rubric axes."),
+      "You get a scored report: hidden tests, timings and the 4 rubric axes.")),
     st.missing.length
       ? h("div", { class: "notice bad" }, "Set up first:", h("ul", { class: "plain" }, st.missing.map((m) => h("li", {}, m))))
       : null,
     h("label", {}, "Company (optional)"), company,
     go,
-    kind === "ood" && r.lld ? h("p", { class: "muted small" },
-      `OOD questions from interview reports: ${r.lld.posts} posts mention an LLD/OOD round, ${r.lld.read} read · ` +
-      `${r.lld.questions} questions, ${r.lld.in_bank} matched to the bank · ${r.lld.with_followups} with follow-ups.`) : null,
-    h("p", { class: "muted small" }, r.posts
-      ? `Interview reports (LeetCode Discuss): ${r.posts} posts, ${r.extracted} read · ${r.questions} coding questions, ` +
-        `${r.mapped} matched to a LeetCode problem (${r.problems} distinct) · ${r.with_followups} with follow-ups` +
-        `${r.job.running ? ` · updating (${r.job.phase}${r.job.source ? " " + r.job.source : ""})…` : ""}${r.job.stopped_reason ? ` · ${r.job.stopped_reason}` : ""}.`
-      : "Interview reports are being collected in the background."),
+    h("p", { class: "muted small" }, "Question source",
+      why(kind === "ood" && r.lld
+        ? `OOD questions from interview reports: ${r.lld.posts} posts mention an LLD/OOD round, ${r.lld.read} read · ` +
+          `${r.lld.questions} questions, ${r.lld.in_bank} matched to the bank · ${r.lld.with_followups} with follow-ups.` : null,
+        r.posts
+          ? `Interview reports (LeetCode Discuss): ${r.posts} posts, ${r.extracted} read · ${r.questions} coding questions, ` +
+            `${r.mapped} matched to a LeetCode problem (${r.problems} distinct) · ${r.with_followups} with follow-ups` +
+            `${r.job.running ? ` · updating (${r.job.phase}${r.job.source ? " " + r.job.source : ""})…` : ""}${r.job.stopped_reason ? ` · ${r.job.stopped_reason}` : ""}.`
+          : "Interview reports are being collected in the background.")),
     humanForm(st, kind),
     hist.length ? h("section", {}, h("h1", {}, "Past mocks"), h("ul", { class: "plain" }, hist.slice(0, 10).map((x) =>
       h("li", {}, h("a", { class: "link", href: `#mock-${x.id}` },
@@ -196,7 +197,7 @@ function humanForm(st, kind) {
     h("label", {}, "Company (optional)"), sel("company", st.companies),
     h("label", {}, "Problem (optional)"), inp("title", { placeholder: "e.g. LRU Cache" }),
     h("label", {}, "Problem link (optional)"), inp("url", { placeholder: "https://leetcode.com/problems/…" }),
-    h("p", { class: "muted small" }, "Scores the interviewer gave (1–4, optional):"),
+    h("p", { class: "muted small" }, "Their scores, 1–4 (optional)"),
     h("div", { class: "row" }, axes.map((a) => h("div", {},
       h("label", {}, a.replace("_", " ")), sel(a, ["1", "2", "3", "4"])))),
     h("label", {}, "Their verdict (optional)"), sel("verdict", st.verdicts),
@@ -215,10 +216,12 @@ async function runMock(mid, st) {
         h("a", { class: "link", href: m.url, target: "_blank", rel: "noopener" }, "open the problem"),
         ". The interviewer knows the problem.");
   const noTests = m.type === "ood"
-    ? h("p", { class: "muted small" }, "Object-oriented design round: the requirements are left vague on purpose. Ask about actors, use cases " +
-        "and constraints, state the scope you agree on, then write the core classes in Python and explain your choices.")
+    ? h("p", { class: "muted small" }, "Ask about scope, then write the core classes",
+        why("Object-oriented design round: the requirements are left vague on purpose. Ask about actors, use cases " +
+          "and constraints, state the scope you agree on, then write the core classes in Python and explain your choices."))
     : m.has_tests === false
-    ? h("p", { class: "muted small" }, "No hidden tests exist for this problem: the report judges correctness by reading your code.") : null;
+    ? h("p", { class: "muted small" }, "No hidden tests",
+        why("No hidden tests exist for this problem: the report judges correctness by reading your code.")) : null;
   const qa = h("div", {}, m.qa.map((x) => h("p", { class: "small" }, h("b", {}, "You: "), x.q, h("br"), h("b", {}, "Interviewer: "), x.a)));
   const ask = talkButton("Ask a question (talk)", async (blob, ext) => {
     try {

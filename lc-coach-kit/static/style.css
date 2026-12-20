@@ -1,14 +1,15 @@
-/* ui_prompt.md: minimal & calm, one column ≤ 640px, system font, color = status only. */
+/* ui_prompt.md: minimal & calm, one column ≤ 640px, system font, color = status only.
+   Accent = warm orange (2026-12-19); "near" status is yellow so it never reads as the accent. */
 :root {
   --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4; --card: #ffffff;
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac;
-  --accent: #2563eb; --green: #15803d; --amber: #b45309; --red: #b91c1c; --grey: #a8a29e;
+  --accent: #c2410c; --green: #15803d; --amber: #a16207; --red: #b91c1c; --grey: #a8a29e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1c1917; --fg: #f5f5f4; --muted: #a8a29e; --line: #44403c; --card: #292524;
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b;
-    --accent: #60a5fa; --green: #4ade80; --amber: #fbbf24; --red: #f87171; --grey: #78716c;
+    --accent: #fb923c; --green: #4ade80; --amber: #facc15; --red: #f87171; --grey: #78716c;
   }
 }
 * { box-sizing: border-box; }
@@ -38,8 +39,10 @@ button.primary {
   display: block; width: 100%; padding: 16px; font-size: 18px; font-weight: 600;
   background: var(--accent); border-color: var(--accent); color: #fff; margin-top: 12px;
 }
+@media (prefers-color-scheme: dark) { button.primary { color: #1c1917; } }
 button:disabled { opacity: .6; cursor: wait; }
-a.link, button.link { color: var(--accent); background: none; border: none; padding: 0; cursor: pointer; }
+a.link, button.link { color: var(--accent); background: none; border: none; padding: 0; cursor: pointer; text-decoration: none; }
+a.link:hover, button.link:hover { text-decoration: underline; }
 .secondary { display: block; text-align: center; margin-top: 16px; }
 ol.batch { padding-left: 22px; }
 ol.batch li { padding: 12px 0; border-bottom: 1px solid var(--line); }
@@ -87,3 +90,58 @@ svg.chart .pt:hover circle:last-of-type { r: 6; }
 .legend span { margin-right: 14px; color: var(--fg); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
 details table { border-collapse: collapse; width: 100%; } details td, details th { text-align: left; padding: 2px 8px 2px 0; }
+
+/* contests (app.js) */
+fieldset.question { border: 1px solid var(--line); border-radius: 10px; margin: 16px 0 0; padding: 8px 14px 14px; }
+fieldset.question legend { color: var(--muted); font-size: 15px; padding: 0 6px; }
+@media (max-width: 480px) { nav { gap: 14px; padding: 18px 10px; } }
+
+/* "why" toggle (app.js why()): the explanation behind a one-line fact, collapsed by default */
+details.why { display: inline; font-size: 14px; color: var(--muted); }
+details.why > summary { display: inline; cursor: pointer; list-style: none; margin-left: 8px; color: var(--muted);
+  border-bottom: 1px dotted var(--muted); }
+details.why > summary::-webkit-details-marker { display: none; }
+details.why[open] { display: block; margin-top: 6px; }
+details.why[open] > summary { margin-left: 0; }
+details.why > div { margin-top: 6px; line-height: 1.45; }
+details.why > div > * { margin: 0 0 6px; }
+details.data { margin-top: 32px; }
+details.data > summary { cursor: pointer; color: var(--muted); font-size: 15px; }
+
+/* charts.js: smooth area, hover tooltip */
+.chartwrap { position: relative; }
+svg.chart .crosshair { stroke: var(--muted); stroke-width: 1; opacity: 0; pointer-events: none; }
+svg.chart .endlabel { fill: var(--fg); font-size: 12px; font-weight: 600; }
+svg.chart .target { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; }
+svg.chart .targetlabel { fill: var(--muted); font-size: 11px; }
+.tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px 10px; font-size: 13px; line-height: 1.35; white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0,0,0,.08); transform: translate(-50%, -110%); display: none; z-index: 2; }
+.tip b { display: block; font-weight: 600; }
+.tip .muted { font-size: 12px; }
+svg.spark { width: 90px; height: 22px; vertical-align: -5px; margin-left: 8px; overflow: visible; }
+
+/* pattern-rating bars (charts.js patternBars) */
+.pbars { margin: 8px 0 24px; }
+.pbar { display: grid; grid-template-columns: 170px 1fr 44px; align-items: center; gap: 10px; padding: 3px 0; font-size: 14px; }
+.pbar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbar.focus .name { font-weight: 650; }
+.pbar .track { position: relative; height: 10px; }
+.pbar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 4px 4px 0; }
+.pbar:hover .fill { filter: brightness(1.12); }
+.pbar .mark { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 1px dashed var(--fg); opacity: .55; }
+.pbar .val { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+/* bars use a brighter yellow than the "near" text colour, so the fill never reads as the orange accent */
+.fill.passing { background: var(--green); } .fill.near { background: #eab308; }
+.fill.below { background: var(--red); } .fill.probe { background: var(--grey); }
+@media (max-width: 480px) { .pbar { grid-template-columns: 110px 1fr 40px; } }
+
+/* activity heatmap (charts.js activityHeatmap) */
+.heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 12px); gap: 3px; margin: 8px 0 6px; justify-content: start; }
+.heat i { width: 12px; height: 12px; border-radius: 3px; background: var(--line); }
+.heat i.l1 { background: color-mix(in srgb, var(--accent) 30%, var(--bg)); }
+.heat i.l2 { background: color-mix(in srgb, var(--accent) 55%, var(--bg)); }
+.heat i.l3 { background: color-mix(in srgb, var(--accent) 80%, var(--bg)); }
+.heat i.l4 { background: var(--accent); }
+.heat i.empty { visibility: hidden; }
+.heat i:hover { outline: 1.5px solid var(--fg); outline-offset: 1px; }

@@ -187,7 +187,7 @@ def test_batch_uses_cli_focus_picker(paths):
     b = c.post("/api/batch", params={"seed": 1}).json()
     focus_label = c.get("/api/today").json()["focus_label"]
     assert cli.prompts and f'"{focus_label}"' in cli.prompts[0]
-    assert len([i for i in b["items"] if not i["resolve"]]) == 6
+    assert len([i for i in b["items"] if not i["resolve"]]) == 3   # Knight push: 1 focus + 1 tail + 1 contest
 
 
 def test_batch_stays_until_every_problem_is_logged(client, paths):
