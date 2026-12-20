@@ -20,6 +20,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import contests as contests_mod
 from .config import KIT_DIR, DataPaths
 from .llm import ClaudeCLI, LLMError
 from .service import BatchInProgress, Coach
@@ -73,6 +74,11 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
     def progress() -> dict:
         return guard(coach.progress_view)
 
+    @app.get("/api/subpatterns")
+    def subpatterns() -> list[dict]:
+        """[{pattern, pattern_label, subpatterns: [{id, label}]}]: the tag picker's menu."""
+        return guard(coach.subpattern_menu)
+
     @app.get("/api/classification")
     def classification(name: str, url: str = "") -> dict:
         """Log form: the problem's classification + the subpattern menu (for the picker)."""
@@ -112,7 +118,19 @@ def create_app(paths: DataPaths | None = None, coach: Coach | None = None) -> Fa
 
     @app.put("/api/contests/{contest_id}/rating")
     def rate_contest(contest_id: str, body: dict[str, Any] = Body(...)) -> dict:
-        return guard(coach.rate_contest, contest_id, body.get("rating_after"))
+        """{rating_after, rating_before?}: rating_before is changed only when sent."""
+        return guard(coach.rate_contest, contest_id, body.get("rating_after"),
+                     body["rating_before"] if "rating_before" in body else contests_mod.MISSING)
+
+    @app.patch("/api/contests/{contest_id}/questions/{n}")
+    def patch_contest_question(contest_id: str, n: int, body: dict[str, Any] = Body(...)) -> dict:
+        """{upsolved?, upsolved_date?, subpatterns?} for Q`n` (1-4)."""
+        return guard(coach.patch_contest_question, contest_id, n, body)
+
+    @app.post("/api/contests/suggest-tags")
+    def suggest_contest_tags(body: dict[str, Any] = Body(...)) -> dict:
+        """{url} → {slug, subpatterns, source: cache|claude}. Not saved: the form pre-ticks them."""
+        return guard(coach.suggest_contest_tags, str(body.get("url", "")))
 
     @app.delete("/api/contests/{contest_id}")
     def delete_contest(contest_id: str) -> dict:

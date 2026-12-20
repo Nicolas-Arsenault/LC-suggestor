@@ -14,7 +14,7 @@ existing `lc-log.json` schema without inventing fields, and never send the whole
 | `app/decisions.py` | Band raise (band solve rate ≥ 50% across patterns) / lower (median pattern rating) / hold + focus hold/switch; pure `evaluate` and `apply`. |
 | `app/queue.py` | Spaced re-solve queue over ALL entries (history + live): 3d → 7d → 16d → converted. |
 | `app/batch.py` | Batch generation: band → interview-class filter → focus / tail / contest slots → due re-solves → no repeats, no labels. |
-| `app/contests.py` | Contest log for the Knight push (`data/contests.json`): validation, next-day re-solve seed, rating summary. |
+| `app/contests.py` | Contest log v2 (`data/contests.json`): validation, v1→v2 migration, re-solve seeds for every unsolved question, upsolve status, subpattern tags, monthly summary, Knight summary. |
 | `app/service.py` | `Coach`: the only read-modify-write path (lock → load → validate → save → re-decide → save state). |
 | `app/main.py` | FastAPI routes (thin) + static UI; `create_app(paths)`; `LC_DATA_DIR` env. |
 | `static/` | Plain HTML/CSS/JS UI (hash routes: today, batch, log, progress, entries, contest). |
@@ -146,14 +146,30 @@ and contests were the gap, not difficulty. So the push adds volume, timing and c
   speed. Problems far above a learner's level teach almost nothing in it **by construction**.
 - **Re-solve order:** replaced on 2026-12-19 by value triage (`queue.triage`, see *`queue.py`*). Unsolved contest
   questions still come first.
-- **Contest log** (`data/contests.json`, git-ignored): date, name, live/virtual, rating after, and per question the link,
-  solved, minutes, wrong attempts and reason.
-  - The first unsolved question is due the next day (a `build_queue` seed with source `contest`). Its link is
-    required. A log entry on or after the contest date takes over from the seed; an older one doesn't.
+- **Contest log v2** (`data/contests.json`, git-ignored; user decision 2026-12-19, from the "upgrade prompt"):
+  - **Per contest:** date, name, type `weekly | biweekly | virtual` (weekly/biweekly = live, rated), rating before and
+    after (live only). Rating before left empty → the previous live contest's rating after.
+  - **Per question (Q1–Q4):** link, solved in the contest, minutes, wrong attempts, miss reason, up to 3 subpattern
+    tags (taxonomy ids), and upsolved (+ date).
+  - **Every** unsolved question needs its link and is due the next day as a re-solve (`contests.seed_items`, source
+    `contest`). Before v2 only the first unsolved one was. A log entry on or after the contest date takes over from
+    the seed; an older one doesn't.
+  - **Upsolved** = ticked by hand (`PATCH /api/contests/{id}/questions/{n}`), or a solved lc-log entry for the
+    question on/after the contest date (`contests.upsolve_status`, derived at view time, so logging the re-solve is
+    enough). The upsolve list shows each open question with its deadline, contest date + `KnightConfig.upsolve_days`
+    (2, the prompt's "within 48 hours").
+  - **Tags:** `POST /api/contests/suggest-tags {url}` returns the problem's classification from the cache, else one
+    Claude CLI call (`llm.classify_problems`). Nothing is saved until the user confirms in the form. Without the CLI
+    the endpoint answers 503 and tags are picked by hand.
+  - **Monthly summary** (`contests.monthly`): contests (rated), average rating change over live contests with both
+    ratings, and Q3 / Q4 solve rates over all of the month's contests, virtual included (same questions).
+  - **Migration:** v1 files (kind live/virtual, no tags/upsolve) are upgraded at app start: live → biweekly when the
+    name says so, else weekly. The old file is copied to `data/backups/contests.<date>.json` first. An unreadable
+    file is left untouched and contest requests answer 422.
   - Linked questions are marked served, so they never return as new problems, even if the contest is deleted.
   - Contest results **don't** change pattern ratings, the band or readiness: fresh questions have no published rating.
     Logging the re-solve afterwards counts like any other `redo`.
-  - Invalid input or an unreadable file → 422, and nothing is written.
+  - Invalid input → 422, and nothing is written.
 - **Today** shows the rating against `target_rating` and a reminder after `remind_days` without a live contest.
   **1850 is approximate:** Knight is the top 25% of contest ratings, so the cutoff moves.
 - **Log form:** minutes are required for new problems (`core`/`stretch`), not for re-solves, edits or the API.
@@ -344,9 +360,12 @@ It returns `Batch.items` (public: title, rating, url, resolve flag only — **ne
 | GET / POST | `/api/batch` | current batch with per-item `done`, `done_count`, `complete` / generate a new one (`?seed=` for determinism). **409** while the current batch has unlogged problems (`?force=true` overrides; API only). |
 | GET / POST | `/api/entries` | list (newest first) / add. The server sets `id`, `ts`, and defaults (`date`=today, cap 30, …); `rating`/`url` come from zerotrac when the name resolves. |
 | PUT / DELETE | `/api/entries/{id}` | edit (editable fields only) / delete. 404 for an unknown id. |
-| GET / POST | `/api/contests` | Knight summary (incl. `history`: `[{date, rating}]` per live contest with a rating, oldest first) + contest history / log a contest |
-| PUT | `/api/contests/{id}/rating` | set the rating once LeetCode publishes it. 404 for an unknown id. |
-| DELETE | `/api/contests/{id}` | remove a contest and its queued question. 404 for an unknown id. |
+| GET / POST | `/api/contests` | Knight summary (incl. `history`), `monthly`, `upsolve` (open questions with deadlines) and the history, each question with derived `upsolved`, `upsolved_date`, `upsolved_by_hand` / log a contest |
+| PATCH | `/api/contests/{id}/questions/{n}` | `{upsolved?, upsolved_date?, subpatterns?}` for Q`n`. 404 for an unknown id or n. |
+| POST | `/api/contests/suggest-tags` | `{url}` → `{slug, subpatterns, source: cache\|claude}`; 503 without the CLI. Nothing saved. |
+| GET | `/api/subpatterns` | the taxonomy with ids, for the tag picker |
+| PUT | `/api/contests/{id}/rating` | `{rating_after, rating_before?}`: set ratings once LeetCode publishes them (rating_before changes only when sent). 404 for an unknown id. |
+| DELETE | `/api/contests/{id}` | remove a contest and its queued questions. 404 for an unknown id. |
 | POST | `/api/import` | merge an updated `lc-log.json` copy (de-dupe by id, incoming wins). The baseline is kept. |
 
 - **Errors:** `StoreError` → 422 with a message; nothing is written. Unknown fields are rejected.
@@ -391,7 +410,9 @@ status. Each screen has one primary action.
   the line's end; several series → lines without fill. Hover: a crosshair snaps to the nearest
   date and one tooltip lists every series. A "Table" toggle keeps the numbers readable without hovering.
   - **Contest page:** rating after each live contest, with a dashed "Knight ~target" line; under 2 rated contests,
-    a one-line placeholder instead.
+    a one-line placeholder instead. Below it: the monthly table, the upsolve list, the log form (type, ratings before
+    and after, per question a tag picker with "Suggest tags"), and the history with per-question status, "Mark
+    upsolved" / "Undo upsolve" and "Tags".
 - **Safety:** all data is inserted with `textContent`, never `innerHTML`, because notes are free text.
 - **Dates:** the log form defaults to the *local* date. `toISOString()` would give the UTC date and mis-date evening solves.
 

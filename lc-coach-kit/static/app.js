@@ -436,32 +436,66 @@ function editEntry(e) {
   }), h("a", { class: "link secondary", href: "#entries" }, "Cancel"));
 }
 
-// ---------- Contests (contests.py) ----------
-function contestForm() {
+// ---------- Contests (contests.py, v2 2026-12-19) ----------
+const CONTEST_KINDS = [["weekly", "Weekly (rated)"], ["biweekly", "Biweekly (rated)"], ["virtual", "Virtual (practice)"]];
+let SUB_MENU = null;   // /api/subpatterns, loaded once
+async function subMenu() { return SUB_MENU || (SUB_MENU = await api("/api/subpatterns")); }
+const subLabel = (id) => {
+  for (const g of SUB_MENU || []) { const s = g.subpatterns.find((x) => x.id === id); if (s) return s.label; }
+  return id;
+};
+
+// A multi-select of subpatterns (max 3, contests.MAX_TAGS) with a "Suggest" button (Claude or the cache).
+function tagPicker(menu, chosen, urlInput) {
+  const sel = h("select", { multiple: true, size: 4, "aria-label": "subpatterns" },
+    menu.map((g) => h("optgroup", { label: g.pattern_label },
+      g.subpatterns.map((x) => h("option", { value: x.id, selected: chosen.includes(x.id) }, x.label)))));
+  const note = h("span", { class: "small muted" });
+  const suggest = h("button", { type: "button", class: "link small", onclick: async () => {
+    const url = urlInput ? urlInput.value.trim() : "";
+    if (!url) { note.textContent = " add the link first"; return; }
+    note.textContent = " asking…";
+    try {
+      const r = await api("/api/contests/suggest-tags", { method: "POST", body: { url } });
+      [...sel.options].forEach((o) => { o.selected = r.subpatterns.includes(o.value); });
+      note.textContent = r.subpatterns.length ? ` suggested (${r.source}): check and adjust` : " no suggestion";
+    } catch (err) { note.textContent = ` ${err.message}`; }
+  } }, "Suggest tags");
+  return { node: h("div", {}, h("label", {}, "Patterns (pick up to 3)"), sel, suggest, note),
+           value: () => [...sel.selectedOptions].map((o) => o.value) };
+}
+
+function contestForm(menu) {
   const name = h("input", { required: true, placeholder: "Weekly Contest 530" });
   const day = h("input", { type: "date", value: localDate(), max: localDate(), required: true });
+  const before = h("input", { type: "number", min: 1, max: 5000, placeholder: "auto" });
   const rating = h("input", { type: "number", min: 1, max: 5000 });
   const kind = h("select", { onchange: () => {
-    rating.disabled = kind.value === "virtual";
-    if (rating.disabled) rating.value = "";
-  } }, h("option", { value: "live" }, "Live (rated)"), h("option", { value: "virtual" }, "Virtual (practice)"));
+    const virtual = kind.value === "virtual";
+    [rating, before].forEach((x) => { x.disabled = virtual; if (virtual) x.value = ""; });
+  } }, CONTEST_KINDS.map(([v, txt]) => h("option", { value: v }, txt)));
+  name.addEventListener("change", () => {
+    if (/biweekly/i.test(name.value) && kind.value === "weekly") kind.value = "biweekly";
+  });
   const num = (x) => (x.value === "" ? null : Number(x.value));
   const qs = [1, 2, 3, 4].map((n) => {
     const label = (what) => ({ "aria-label": `Q${n} ${what}` });
     const q = {
-      url: h("input", { placeholder: "LeetCode link", ...label("link") }),
+      url: h("input", { placeholder: "LeetCode link (required if unsolved)", ...label("link") }),
       solved: h("input", { type: "checkbox", ...label("solved") }),
       minutes: h("input", { type: "number", min: 0, ...label("minutes spent") }),
       wrong: h("input", { type: "number", min: 0, value: 0, ...label("wrong attempts") }),
       reason: h("select", label("miss reason"), REASONS.map(([v, txt]) => h("option", { value: v }, v ? txt : "—"))),
     };
+    q.tags = tagPicker(menu, [], q.url);
     q.node = h("fieldset", { class: "question" },
       h("legend", {}, `Q${n}`), q.url,
-      h("label", { class: "check" }, q.solved, "Solved"),
+      h("label", { class: "check" }, q.solved, "Solved in the contest"),
       h("div", { class: "row" },
         h("div", {}, h("label", {}, "Minutes on it"), q.minutes),
         h("div", {}, h("label", {}, "Wrong"), q.wrong),
-        h("div", {}, h("label", {}, "If missed, why"), q.reason)));
+        h("div", {}, h("label", {}, "If missed, why"), q.reason)),
+      q.tags.node);
     return q;
   });
   const status = h("div", {});
@@ -471,58 +505,100 @@ function contestForm() {
     btn.disabled = true; status.replaceChildren();
     try {
       await api("/api/contests", { method: "POST", body: {
-        name: name.value.trim(), date: day.value, kind: kind.value, rating_after: num(rating),
+        name: name.value.trim(), date: day.value, kind: kind.value, rating_before: num(before), rating_after: num(rating),
         questions: qs.map((q) => ({ url: q.url.value.trim(), solved: q.solved.checked, minutes: num(q.minutes),
-                                    wrong: num(q.wrong) ?? 0, reason: q.reason.value })) } });
+                                    wrong: num(q.wrong) ?? 0, reason: q.reason.value, subpatterns: q.tags.value() })) } });
       await showContest();
     } catch (err) { status.replaceChildren(errorBox(err)); btn.disabled = false; }
   } },
     h("label", {}, "Contest"), name,
     h("div", { class: "row" },
       h("div", {}, h("label", {}, "Type"), kind),
-      h("div", {}, h("label", {}, "Date"), day),
-      h("div", {}, h("label", {}, "New rating, if out"), rating)),
+      h("div", {}, h("label", {}, "Date"), day)),
+    h("div", { class: "row" },
+      h("div", {}, h("label", {}, "Rating before"), before),
+      h("div", {}, h("label", {}, "Rating after, if out"), rating)),
     qs.map((q) => q.node),
     status,
     h("button", { class: "primary", type: "submit" }, "Save contest"),
-    h("p", { class: "small muted" }, "First unsolved question returns tomorrow"));
+    h("p", { class: "small muted" }, "Every unsolved question comes back as a re-solve tomorrow; upsolve it within 2 days."));
   return form;
 }
 
+function monthlyTable(rows) {
+  if (!rows.length) return null;
+  return h("table", { class: "monthly" },
+    h("tr", {}, ["Month", "Contests", "Avg change", "Q3 solved", "Q4 solved"].map((t) => h("th", {}, t))),
+    rows.map((r) => h("tr", {}, h("td", {}, r.month), h("td", {}, `${r.contests} (${r.live} rated)`),
+      h("td", {}, r.avg_change === null ? "—" : (r.avg_change > 0 ? "+" : "") + r.avg_change),
+      h("td", {}, pct(r.q3_rate)), h("td", {}, pct(r.q4_rate)))));
+}
+
+function questionLine(c, q, n, menu) {
+  const state = q.solved ? "solved" : q.upsolved ? `upsolved ${q.upsolved_date}` : "not upsolved";
+  const patch = async (body) => {
+    try { await api(`/api/contests/${encodeURIComponent(c.id)}/questions/${n}`, { method: "PATCH", body }); showContest(); }
+    catch (err) { view.append(errorBox(err)); }
+  };
+  const line = h("li", { class: "small" },
+    `Q${n} `, q.url ? h("a", { href: q.url, target: "_blank", rel: "noopener" }, q.title || `Q${n}`) : (q.title || "—"),
+    h("span", { class: "muted" }, ` · ${state}`, q.subpatterns.length ? ` · ${q.subpatterns.map(subLabel).join(", ")}` : ""), " ",
+    !q.solved && !q.upsolved ? h("button", { class: "link", onclick: () => patch({ upsolved: true }) }, "Mark upsolved") : null,
+    q.upsolved_by_hand ? h("button", { class: "link", onclick: () => patch({ upsolved: false }) }, "Undo upsolve") : null, " ",
+    h("button", { class: "link", onclick: () => {
+      const urlInput = { value: q.url };
+      const picker = tagPicker(menu, q.subpatterns, urlInput);
+      line.append(h("div", {}, picker.node,
+        h("button", { class: "link", onclick: () => patch({ subpatterns: picker.value() }) }, "Save tags")));
+    } }, "Tags"));
+  return line;
+}
+
 async function showContest() {
-  const { summary: s, contests } = await api("/api/contests");
+  const [{ summary: s, contests, monthly, upsolve }, menu] = await Promise.all([api("/api/contests"), subMenu()]);
   const stats = [s.avg_solved !== null ? `${s.avg_solved} of 4 solved on average` : null,
                  s.median_q12 !== null ? `Q1+Q2 in ${s.median_q12} min (median)` : null].filter(Boolean).join(" · ");
   render(
     h("section", {},
       h("h1", {}, "Contest rating"),
       h("p", { class: "big" }, s.rating),
-      h("p", { class: "line muted" }, `Knight ≈ ${s.target}`, why("Knight is the top 25% of contest ratings, so the cutoff moves."),
+      h("p", { class: "line muted" }, `Knight ≈ ${s.target} · ${s.to_go} to go`, why("Knight is the top 25% of contest ratings, so the cutoff moves."),
         stats ? h("br") : null, stats ? h("span", { class: "small" }, stats) : null),
       window.LC_RATING_CHART ? window.LC_RATING_CHART(s.history || [], s.target) : null,
+      h("p", { class: "muted small" }, "By month", why("The trend matters more than any single contest. Q3/Q4 rates include virtual contests.")),
+      monthlyTable(monthly) || h("p", { class: "muted small" }, "Shows after your first contest."),
       s.checkpoint_reached ? h("p", { class: "notice" },
         `${s.live_count} live contests: review Q1+Q2 speed vs Q3.`) : null),
-    h("section", {}, h("h1", {}, "Log a contest"), contestForm()),
+    upsolve.length ? h("section", {}, h("h1", {}, `To upsolve (${upsolve.length})`),
+      h("ul", { class: "plain" }, upsolve.map((u) => h("li", {},
+        h("a", { href: u.url, target: "_blank", rel: "noopener" }, u.title || `Q${u.n}`),
+        h("span", { class: "muted small" }, ` ${u.contest} Q${u.n} · by ${u.deadline}`))))) : null,
+    h("section", {}, h("h1", {}, "Log a contest"), contestForm(menu)),
     h("section", {},
       h("h1", {}, `History (${contests.length})`),
       contests.length ? h("ul", { class: "plain" }, contests.map((c) => h("li", {},
-        h("span", {}, `${c.date} · ${c.name}${c.kind === "virtual" ? " (virtual)" : ""}`),
-        h("span", { class: "muted" },
-          [`${c.solved_count}/4`, c.q12_minutes !== null ? `Q1+Q2 ${c.q12_minutes} min` : null, c.rating_after].filter((x) => x !== null).join(" · "), " ",
-          c.kind === "live" ? [h("button", { class: "link", onclick: async () => {
-            const typed = prompt(`Your rating after ${c.name}:`, c.rating_after ?? "");
-            if (typed === null) return;
-            try {
-              await api(`/api/contests/${encodeURIComponent(c.id)}/rating`, { method: "PUT",
-                body: { rating_after: typed.trim() === "" ? null : Number(typed) } });
+        h("div", {},
+          h("span", {}, `${c.date} · ${c.name}${c.kind === "virtual" ? " (virtual)" : ""}`),
+          h("span", { class: "muted" }, " ",
+            [`${c.solved_count}/4`, c.q12_minutes !== null ? `Q1+Q2 ${c.q12_minutes} min` : null,
+             c.rating_after, c.change !== null ? `${c.change > 0 ? "+" : ""}${c.change}` : null]
+              .filter((x) => x !== null && x !== undefined).join(" · "), " ",
+            c.kind !== "virtual" ? [h("button", { class: "link", onclick: async () => {
+              const typed = prompt(`Your rating after ${c.name}:`, c.rating_after ?? "");
+              if (typed === null) return;
+              try {
+                await api(`/api/contests/${encodeURIComponent(c.id)}/rating`, { method: "PUT",
+                  body: { rating_after: typed.trim() === "" ? null : Number(typed) } });
+                showContest();
+              } catch (err) { view.append(errorBox(err)); }
+            } }, c.rating_after === null ? "Add rating" : "Edit rating"), " "] : null,
+            h("button", { class: "link", onclick: async () => {
+              if (!confirm(`Delete "${c.name}"?`)) return;
+              await api(`/api/contests/${encodeURIComponent(c.id)}`, { method: "DELETE" });
               showContest();
-            } catch (err) { view.append(errorBox(err)); }
-          } }, c.rating_after === null ? "Add rating" : "Edit rating"), " "] : null,
-          h("button", { class: "link", onclick: async () => {
-            if (!confirm(`Delete "${c.name}"?`)) return;
-            await api(`/api/contests/${encodeURIComponent(c.id)}`, { method: "DELETE" });
-            showContest();
-          } }, "Delete"))))) : h("p", { class: "muted small" }, "None yet.")),
+            } }, "Delete"))),
+        h("ul", { class: "plain questions" }, c.questions.map((q, i) => questionLine(c, q, i + 1, menu)))))) :
+        h("p", { class: "muted small" }, "None yet.")),
   );
 }
 

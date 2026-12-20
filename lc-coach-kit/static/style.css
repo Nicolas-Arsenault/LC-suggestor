@@ -86,6 +86,11 @@ svg.chart .pt:hover circle:last-of-type { r: 6; }
 details table { border-collapse: collapse; width: 100%; } details td, details th { text-align: left; padding: 2px 8px 2px 0; }
 
 /* contests (app.js) */
+table.monthly { border-collapse: collapse; margin: 6px 0 16px; font-size: 14px; }
+table.monthly th, table.monthly td { text-align: left; padding: 2px 14px 2px 0; }
+table.monthly th { color: var(--muted); font-weight: 500; }
+ul.questions { margin: 4px 0 12px 12px; }
+select[multiple] { width: 100%; }
 fieldset.question { border: 1px solid var(--line); border-radius: 10px; margin: 16px 0 0; padding: 8px 14px 14px; }
 fieldset.question legend { color: var(--muted); font-size: 15px; padding: 0 6px; }
 @media (max-width: 480px) { nav { gap: 14px; padding: 18px 10px; } }
